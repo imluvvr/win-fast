@@ -36,9 +36,9 @@
         <!-- Mostly-transparent tint over the acrylic backdrop, so the desktop
              behind the window stays visible as blurred glass. -->
         <LinearGradientBrush x:Key="RootBackground" StartPoint="0,0" EndPoint="1,1">
-            <GradientStop Color="#66141B2B" Offset="0"/>
-            <GradientStop Color="#59101524" Offset="0.55"/>
-            <GradientStop Color="#66141024" Offset="1"/>
+            <GradientStop Color="#33141B2B" Offset="0"/>
+            <GradientStop Color="#2B101524" Offset="0.55"/>
+            <GradientStop Color="#33141024" Offset="1"/>
         </LinearGradientBrush>
 
         <LinearGradientBrush x:Key="CardGradient" StartPoint="0,0" EndPoint="0,1">

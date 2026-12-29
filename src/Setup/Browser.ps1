@@ -145,92 +145,212 @@ function Get-WinFastHashTimestamp {
     return $rounded.ToFileTime().ToString('x16')
 }
 
+function Get-WinFastBraveProgIds {
+    <#
+    .SYNOPSIS
+        Brave's registered ProgIds on this PC, for web content and files.
+
+    .DESCRIPTION
+        The ProgId is not always the plain 'BraveHTML': recent Brave builds
+        register per-user hashed ids such as
+        'BraveHTML.3HKDIP5GEBLXMVYCITNFRQFDVM', listed under the browser's
+        Capabilities registry key. Writing the plain id on such a build makes
+        the association resolve to nothing, so the real ids are read from the
+        browser's own registration. Falls back to the plain ids when the
+        browser has not written its capabilities yet.
+
+    .OUTPUTS
+        PSCustomObject with Web, File and Pdf ProgIds.
+    #>
+    $fallback = [pscustomobject]@{ Web = 'BraveHTML'; File = 'BraveFile'; Pdf = 'BravePDF' }
+    try {
+        $clients = @(
+            'HKCU:\Software\Clients\StartMenuInternet',
+            'HKLM:\Software\Clients\StartMenuInternet'
+        )
+        foreach ($root in $clients) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            $key = Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue |
+                Where-Object { $_.PSChildName -like 'Brave*' } | Select-Object -First 1
+            if (-not $key) { continue }
+            $cap = Join-Path $key.PSPath 'Capabilities'
+            if (-not (Test-Path -LiteralPath $cap)) { continue }
+            $url = Get-ItemProperty -LiteralPath (Join-Path $cap 'URLAssociations') -ErrorAction SilentlyContinue
+            $file = Get-ItemProperty -LiteralPath (Join-Path $cap 'FileAssociations') -ErrorAction SilentlyContinue
+            $web = if ($url -and $url.http) { [string]$url.http } else { $fallback.Web }
+            # Image files (svg) have their own ProgId on Brave; the page ProgId
+            # would make Windows look for a class it never registered.
+            $svg = if ($file -and $file.'.svg') { [string]$file.'.svg' } else { $fallback.File }
+            $pdf = if ($file -and $file.'.pdf') { [string]$file.'.pdf' } else { $fallback.Pdf }
+            return [pscustomobject]@{ Web = $web; File = $svg; Pdf = $pdf }
+        }
+    } catch {
+        Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message "Could not read Brave's ProgIds: $($_.Exception.Message)"
+    }
+    return $fallback
+}
+
+function Get-WinFastAssociationDefault {
+    <#
+    .SYNOPSIS
+        The ProgId Windows currently uses for a protocol or extension.
+
+    .DESCRIPTION
+        Asks the shell (AssocQueryString) rather than reading one registry key,
+        because Windows 11 26H2 keeps a second association key
+        (UserChoiceLatest) and the effective default is not simply UserChoice.
+        Works on Windows PowerShell 5.1 and 7.
+
+    .PARAMETER Extension
+        Protocol ('http') or extension ('.html').
+
+    .OUTPUTS
+        ProgId, or $null when unknown.
+    #>
+    param([Parameter(Mandatory)][string]$Extension)
+    Initialize-WinFastNative
+    try { return [WinFastNative.Assoc]::QueryProgId($Extension) } catch { return $null }
+}
+
 function Set-WinFastAssociation {
     <#
     .SYNOPSIS
-        Sets one extension or protocol association for the current user.
+        Makes Windows resolve one protocol or extension to a ProgId.
 
     .DESCRIPTION
-        Writes the UserChoice key with regini.exe: [DELETE] then a re-create
-        with ProgId and Hash. regini is a Microsoft-signed tool that UCPD does
-        not block, which is why plain registry writes to http/https/.pdf do not
-        stick on current Windows 11. Falls back to a direct registry write when
-        regini is unavailable (older builds).
+        Asks the shell first: when the association already resolves to the
+        ProgId nothing is written, which keeps Windows 11 26H2's own
+        UserChoiceLatest association (written by the browser itself) intact.
+
+        Otherwise it writes UserChoice directly and falls back to regini.exe
+        when UCPD blocks the key (http, https, .htm, .html). Progress is read
+        back with AssocQueryString rather than by looking at one registry key,
+        because on 26H2 UserChoice and UserChoiceLatest disagree and only the
+        shell's answer says which one Windows uses.
+
+        If the association cannot be made to resolve, the value Windows resolved
+        before is restored, so a failed attempt leaves the user with a working
+        handler instead of none.
 
     .PARAMETER Extension
         Extension like '.html' or protocol like 'http'.
 
     .PARAMETER ProgId
-        Program id, for example 'BraveHTML'.
+        The ProgId to associate with (Brave's real, possibly hashed, id).
 
     .OUTPUTS
-        $true when the association was written and reads back correctly.
+        $true when Windows resolves the extension to that ProgId.
     #>
     param(
         [Parameter(Mandatory)][string]$Extension,
         [Parameter(Mandatory)][string]$ProgId
     )
     Initialize-WinFastNative
+    $resolved = Get-WinFastAssociationDefault -Extension $Extension
+    if ($resolved -eq $ProgId) {
+        Write-WinFastLog -Component 'Browser' -Message "Association $Extension already resolves to $ProgId."
+        return $true
+    }
+    $wasResolved = $resolved
+
     $sid = ''
     try { $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value.ToLowerInvariant() } catch { }
     $timestamp = Get-WinFastHashTimestamp
     $hash = Get-WinFastUserChoiceHash -Extension $Extension -UserSid $sid -ProgId $ProgId -Timestamp $timestamp
 
     $isProtocol = -not $Extension.StartsWith('.')
-    $relativePath = if ($isProtocol) {
-        "Software\Microsoft\Windows\Shell\Associations\UrlAssociations\$Extension\UserChoice"
+    $base = if ($isProtocol) {
+        "Software\Microsoft\Windows\Shell\Associations\UrlAssociations\$Extension"
     } else {
-        "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$Extension\UserChoice"
+        "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$Extension"
     }
+    $relativePath = "$base\UserChoice"
+    $latestPath = "$base\UserChoiceLatest"
+
+    # What the key held before, so a failed attempt can put it back.
+    $beforeProgId = [string](Get-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'ProgId')
+    $beforeHash = [string](Get-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'Hash')
+
     # Toast bookkeeping so Explorer does not reset the association.
     try {
         [Microsoft.Win32.Registry]::SetValue('HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\ApplicationAssociationToasts', "$($ProgId)_$Extension", 0)
     } catch { }
 
-    $regini = Join-Path $env:SystemRoot 'System32\regini.exe'
-    $tempDir = Join-Path $env:TEMP ("winfast_fta_{0}" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
-    [void](New-Item -ItemType Directory -Path $tempDir -Force)
-    $ok = $false
+    $wrote = $false
     try {
-        if (Test-Path -LiteralPath $regini) {
-            # regini addresses the hive by its numeric root, and needs the SID
-            # for HKCU so the write lands in the user's profile even from an
-            # elevated process.
-            $setIni = Join-Path $tempDir 'set.ini'
-            $deleteIni = Join-Path $tempDir 'del.ini'
-            $hivePath = "\Registry\User\$sid\$relativePath"
-            Set-Content -LiteralPath $deleteIni -Value "$hivePath [DELETE]" -Encoding ASCII
-            $setLines = @($hivePath, "ProgId=`"$ProgId`"", "Hash=`"$hash`"", '0', '')
-            Set-Content -LiteralPath $setIni -Value $setLines -Encoding ASCII
-            $null = Invoke-WinFastNative -FilePath $regini -Arguments @($deleteIni) -Component 'Browser' -Quiet
-            Start-Sleep -Milliseconds 150
-            $null = Invoke-WinFastNative -FilePath $regini -Arguments @($setIni) -Component 'Browser' -Quiet
-        }
-
-        # Verify; if regini did not land it, try the direct write for this key.
-        $probe = Get-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'ProgId'
-        if ([string]$probe -ne $ProgId) {
-            [WinFastNative.Registry]::DeleteCurrentUserKey($relativePath)
-            $written = Set-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'ProgId' -Value $ProgId -Type String
+        if (Set-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'ProgId' -Value $ProgId -Type String) {
             [void](Set-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'Hash' -Value $hash -Type String)
-            $probe = Get-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'ProgId'
-            $ok = ($written -and [string]$probe -eq $ProgId)
-        } else {
-            $ok = $true
+            $wrote = ([string](Get-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'ProgId') -eq $ProgId)
         }
-    } catch {
-        Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message "Association $Extension -> $ProgId failed: $($_.Exception.Message)"
-        $ok = $false
-    } finally {
-        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+    } catch { }
+
+    # If the direct write did not land, the only remaining route is regini's
+    # delete-and-recreate. That route is only taken while Windows resolves the
+    # extension to nothing: when it already opens in another app, a failed
+    # recreate would leave the user with no handler at all, and on builds where
+    # UCPD blocks regini as well the delete really does go through while the
+    # write does not.
+    $canDelete = ($null -eq $resolved -or $resolved -eq '' -or $resolved -eq 'Unknown')
+    if (-not $wrote -and $canDelete) {
+        # UCPD blocks direct writes on protected keys (http, https, .htm, .html).
+        # regini is a Microsoft-signed tool it usually lets through; it needs the
+        # key deleted and recreated.
+        $regini = Join-Path $env:SystemRoot 'System32\regini.exe'
+        $tempDir = Join-Path $env:TEMP ("winfast_fta_{0}" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+        [void](New-Item -ItemType Directory -Path $tempDir -Force)
+        try {
+            if (Test-Path -LiteralPath $regini) {
+                $hivePath = "\Registry\User\$sid\$relativePath"
+                $deleteIni = Join-Path $tempDir 'del.ini'
+                $setIni = Join-Path $tempDir 'set.ini'
+                Set-Content -LiteralPath $deleteIni -Value "$hivePath [DELETE]" -Encoding ASCII
+                Set-Content -LiteralPath $setIni -Value @($hivePath, "ProgId=`"$ProgId`"", "Hash=`"$hash`"", '0', '') -Encoding ASCII
+                $null = Invoke-WinFastNative -FilePath $regini -Arguments @($deleteIni) -Component 'Browser' -Quiet
+                Start-Sleep -Milliseconds 120
+                $null = Invoke-WinFastNative -FilePath $regini -Arguments @($setIni) -Component 'Browser' -Quiet
+            }
+            $wrote = ([string](Get-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'ProgId') -eq $ProgId)
+        } catch {
+            Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message "regini write for $Extension failed: $($_.Exception.Message)"
+        } finally {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
+
+    # Windows 11 26H2 also consults UserChoiceLatest. It is UCPD-protected, so the
+    # write is best-effort: keep it in step when it already exists and accepts it.
+    try {
+        if (Test-Path -LiteralPath ("HKCU:\" + $latestPath)) {
+            [void](Set-WinFastRegistryValue -Scope User -KeyPath ($latestPath + '\ProgId') -Name 'ProgId' -Value $ProgId -Type String)
+            [void](Set-WinFastRegistryValue -Scope User -KeyPath $latestPath -Name 'Hash' -Value $hash -Type String)
+        }
+    } catch { }
+
+    $now = Get-WinFastAssociationDefault -Extension $Extension
+    $ok = ($null -ne $now -and $now -eq $ProgId)
+
+    if (-not $ok) {
+        # Put back whatever Windows resolved before, so a failed attempt does
+        # not leave the user with no handler at all.
+        if ($wasResolved -and $wasResolved -ne $now) {
+            try {
+                if ($beforeProgId) {
+                    [void](Set-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'ProgId' -Value $beforeProgId -Type String)
+                    if ($beforeHash) { [void](Set-WinFastRegistryValue -Scope User -KeyPath $relativePath -Name 'Hash' -Value $beforeHash -Type String) }
+                }
+                Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message "Association $Extension did not take ($ProgId); restored $wasResolved."
+            } catch { }
+        } else {
+            Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message "Association $Extension still resolves to $now instead of $ProgId."
+        }
+    }
+
     Write-WinFastLog -Component 'Browser' -Message ("Association {0} -> {1}: {2}" -f $Extension, $ProgId, $(if ($ok) { 'set' } else { 'not set' }))
     if ($ok) {
         try { [WinFastNative.User32]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero) } catch { }
     }
     return $ok
 }
-
 function Get-WinFastBraveExe {
     <# .SYNOPSIS Path to brave.exe when Brave is installed, else $null. #>
     $candidates = @(
@@ -308,13 +428,42 @@ function Set-WinFastDefaultBrowser {
         Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message "Could not run brave --make-default-browser: $($_.Exception.Message)"
     }
 
-    $progId = 'BraveHTML'
-    $protocols = @('http', 'https', 'ftp')
-    $extensions = @('.htm', '.html', '.shtml', '.xht', '.xhtml', '.webp', '.svg')
+    # The ProgId is not always the plain 'BraveHTML': modern Brave builds register
+    # per-user hashed ids (BraveHTML.<hash>), so read the browser's own
+    # registration instead of assuming the name.
+    $progIds = Get-WinFastBraveProgIds
+    Write-WinFastLog -Component 'Browser' -Message "Brave ProgIds: web=$($progIds.Web), files=$($progIds.File)."
+    # Essential targets are the ones Windows needs a browser for: without them
+    # the user cannot open a web page or an HTML file. The rest are secondary
+    # (a PC may legitimately keep an image viewer on .svg/.webp), so they are
+    # set when they take but never hold up the stage.
+    $targets = @(
+        @{ Extension = 'http';     ProgId = $progIds.Web;  Essential = $true }
+        @{ Extension = 'https';    ProgId = $progIds.Web;  Essential = $true }
+        @{ Extension = '.htm';     ProgId = $progIds.Web;  Essential = $true }
+        @{ Extension = '.html';    ProgId = $progIds.Web;  Essential = $true }
+        @{ Extension = 'ftp';      ProgId = $progIds.Web;  Essential = $false }
+        @{ Extension = '.shtml';   ProgId = $progIds.Web;  Essential = $false }
+        @{ Extension = '.xht';     ProgId = $progIds.Web;  Essential = $false }
+        @{ Extension = '.xhtml';   ProgId = $progIds.Web;  Essential = $false }
+        @{ Extension = '.webp';    ProgId = $progIds.Web;  Essential = $false }
+        @{ Extension = '.svg';     ProgId = $progIds.File; Essential = $false }
+    )
     $set = 0
-    foreach ($protocol in $protocols) { if (Set-WinFastAssociation -Extension $protocol -ProgId $progId) { $set++ } }
-    foreach ($extension in $extensions) { if (Set-WinFastAssociation -Extension $extension -ProgId $progId) { $set++ } }
-    return $set
+    $failed = @()
+    $essentialFailed = @()
+    foreach ($target in $targets) {
+        if (Set-WinFastAssociation -Extension $target.Extension -ProgId $target.ProgId) {
+            $set++
+        } else {
+            $failed += $target.Extension
+            if ($target.Essential) { $essentialFailed += $target.Extension }
+        }
+    }
+    if ($failed.Count -gt 0) {
+        Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message ("Associations not taken: {0}" -f ($failed -join ', '))
+    }
+    return [pscustomobject]@{ Set = $set; Failed = $failed; EssentialFailed = $essentialFailed; ProgIds = $progIds }
 }
 
 function Remove-WinFastEdge {
@@ -373,14 +522,29 @@ function Set-WinFastBrowserPreference {
     #>
     $brave = Install-WinFastBrave
     $associations = 0
-    try { $associations = Set-WinFastDefaultBrowser -BraveExe $brave } catch {
+    $failedAssociations = @()
+    $essentialFailed = @()
+    try {
+        $default = Set-WinFastDefaultBrowser -BraveExe $brave
+        $associations = [int]$default.Set
+        $failedAssociations = @($default.Failed)
+        $essentialFailed = @($default.EssentialFailed)
+    } catch {
         Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message "Default browser could not be set: $($_.Exception.Message)"
     }
-    $edgeRemoved = $false
-    try { $edgeRemoved = Remove-WinFastEdge } catch {
-        Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message "Edge removal failed: $($_.Exception.Message)"
+    # Edge is the only other browser, so removing it while a browser target did
+    # not take would leave the user with nothing to open a page in. Keep it when
+    # one of the essential targets (http, https, .htm, .html) failed.
+    if ($essentialFailed.Count -eq 0) {
+        $edgeRemoved = $false
+        try { $edgeRemoved = Remove-WinFastEdge } catch {
+            Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message "Edge removal failed: $($_.Exception.Message)"
+        }
+    } else {
+        $edgeRemoved = $false
+        Write-WinFastLog -Level 'WARN' -Component 'Browser' -Message ("Edge kept: {0} still do not resolve to Brave ({1})." -f $essentialFailed.Count, ($essentialFailed -join ', '))
     }
-    $summary = "Brave installed; $associations web associations set to Brave; Edge " + $(if ($edgeRemoved) { 'removed' } else { 'left in place (could not be removed)' })
+    $summary = "Brave installed; $associations web associations set to Brave; Edge " + $(if ($edgeRemoved) { 'removed' } elseif ($essentialFailed.Count -gt 0) { 'kept until the essential associations resolve' } else { 'left in place (could not be removed)' })
     Write-WinFastLog -Component 'Browser' -Message $summary
-    return [pscustomobject]@{ Summary = $summary; Brave = $brave; Associations = $associations; EdgeRemoved = $edgeRemoved }
+    return [pscustomobject]@{ Summary = $summary; Brave = $brave; Associations = $associations; EdgeRemoved = $edgeRemoved; FailedAssociations = $failedAssociations; EssentialFailed = $essentialFailed }
 }

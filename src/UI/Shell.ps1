@@ -340,9 +340,14 @@ function Update-WinFastAppList {
         $row.Padding = New-Object System.Windows.Thickness 4, 6, 4, 6
 
         $grid = New-Object System.Windows.Controls.Grid
-        $grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition -Width 'Auto'))
-        $grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition -Width 'Auto'))
-        $grid.ColumnDefinitions.Add((New-Object System.Windows.Controls.ColumnDefinition -Width '*'))
+        # New-Object reads the control's own parameters as New-Object's:
+        # -Width on ColumnDefinition throws on Windows PowerShell 5.1.
+        # GridLength.Parse is .NET Core only, so build from the unit instead.
+        foreach ($unit in [System.Windows.GridUnitType]::Auto, [System.Windows.GridUnitType]::Auto, [System.Windows.GridUnitType]::Star) {
+            $col = [System.Windows.Controls.ColumnDefinition]::new()
+            $col.Width = [System.Windows.GridLength]::new(1, $unit)
+            $grid.ColumnDefinitions.Add($col)
+        }
 
         $check = New-Object System.Windows.Controls.CheckBox
         $check.Style = $global:WinFast.Form.FindResource('GlassCheck')

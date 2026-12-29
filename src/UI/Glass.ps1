@@ -8,12 +8,12 @@ function Get-WinFastGlassTint {
         The acrylic tint colour as an unsigned 32-bit ABGR value.
 
     .DESCRIPTION
-        A=0x99, B=0x14, G=0x1B, R=0x2B (a dark translucent blue). Written as a
-        decimal on purpose: the hex literal 0x99141B2B is a negative Int32 in
-        PowerShell, and casting that to [uint32] throws "value was either too
-        large or too small".
+        A=0x4D, B=0x14, G=0x1B, R=0x2B (a translucent dark blue). The literal is
+        positive Int32 (its top bit is clear); a tint darker than 0x7F... would
+        be negative as Int32 and need a decimal literal instead, because
+        [uint32] on a negative Int32 throws "either too large or too small".
     #>
-    [uint32]$tint = 2568231723
+    [uint32]$tint = 0x4D141B2B
     return $tint
 }
 

@@ -17,6 +17,7 @@ function Initialize-WinFastNative {
     $user32 = @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace WinFastNative {
     public static class User32 {
@@ -113,6 +114,26 @@ namespace WinFastNative {
             }
         }
     }
+
+    public static class Assoc {
+        // AssocQueryString with ASSOCSTR_PROGID (20) asks the shell which ProgId
+        // Windows will actually use for a protocol or extension. That is the
+        // honest check: reading UserChoice alone misses Windows 11 26H2's
+        // UserChoiceLatest key, and a ProgId can be written yet not resolve.
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+        private static extern int AssocQueryString(int flags, int str, string assoc, string extra,
+            StringBuilder outBuf, ref uint outLen);
+
+        public static string QueryProgId(string assoc) {
+            const int ASSOCSTR_PROGID = 20;
+            uint len = 1024;
+            var buffer = new StringBuilder(1024);
+            int hr = AssocQueryString(0, ASSOCSTR_PROGID, assoc, null, buffer, ref len);
+            if (hr != 0) { return null; }
+            string value = buffer.ToString();
+            return string.IsNullOrEmpty(value) ? null : value;
+        }
+    }
 }
 '@
     Add-Type -TypeDefinition $user32 -Language CSharp -ErrorAction Stop
@@ -154,6 +175,11 @@ function Invoke-WinFastNative {
         }
         if ($Hidden) { $params.WindowStyle = 'Hidden' }
         $process = Start-Process @params
+        # Windows PowerShell 5.1 throws away Process.ExitCode after a timed
+        # WaitForExit unless the handle has been read: the process object
+        # loses the exit code once the process has been released. Reading
+        # Handle forces the handle to be kept open, so ExitCode stays valid.
+        $null = $process.Handle
         $exited = $process.WaitForExit($(if ($TimeoutSeconds -gt 0) { $TimeoutSeconds * 1000 } else { 1800000 }))
         if (-not $exited) {
             try { $process.Kill() } catch { }
@@ -234,7 +260,19 @@ function Set-WinFastRegistryValue {
             'Binary' { [byte[]]($Value -split ',' | ForEach-Object { [byte]$_ }) }
             default { [string]$Value }
         }
-        [void](New-ItemProperty -LiteralPath $key -Name $Name -Value $converted -PropertyType $kind -Force -ErrorAction Stop)
+        # Windows PowerShell 5.1 refuses an empty -Name; the (Default) value is
+        # addressed as '(default)' there and as '' on PowerShell 7.
+        $valueName = if ([string]::IsNullOrEmpty($Name)) { '(default)' } else { $Name }
+        # Writing a value that is already correct is not just wasted work: some
+        # policy values (HKLM\SOFTWARE\Policies\Microsoft\Dsh\
+        # AllowNewsAndInterests) are protected by the UCPD driver, which answers
+        # ACCESS_DENIED to any write, even when the data already matches. Reading
+        # first makes "already set" a success instead of a failure.
+        try {
+            $existing = (Get-ItemProperty -LiteralPath $key -Name $valueName -ErrorAction Stop).$valueName
+            if ($null -ne $existing -and ([string]$existing -eq [string]$converted)) { return $true }
+        } catch { }
+        [void](New-ItemProperty -LiteralPath $key -Name $valueName -Value $converted -PropertyType $kind -Force -ErrorAction Stop)
         return $true
     } catch {
         Write-WinFastLog -Level 'WARN' -Component 'Registry' -Message "Could not set $Scope\$KeyPath\$Name = $Value : $($_.Exception.Message)"

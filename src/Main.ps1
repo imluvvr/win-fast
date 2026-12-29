@@ -69,7 +69,7 @@ function Start-WinFast {
         }
     }
 
-    Write-WinFastLog -Component 'WinFast' -Message "WinFast $WinFastVersion starting (PowerShell $($PSVersionTable.PSVersion), OS $([Environment]::OSVersion.Version), resume=$Resume)."
+    Write-WinFastLog -Component 'WinFast' -Message "WinFast $WinFastVersion starting (PowerShell $($PSVersionTable.PSVersion), OS $([Environment]::OSVersion.Version), elevated=$(Test-WinFastAdmin), resume=$Resume)."
     Write-WinFastLog -Component 'WinFast' -Message "Log file: $($state.LogPath)"
 
     # The post-reboot task and the elevated relaunch both need a real file to

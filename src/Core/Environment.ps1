@@ -85,7 +85,9 @@ function New-WinFastSharedState {
     $state.Debloat = $null
     $state.Config = $null
     $state.Xaml = $null
-    $state.LogPath = (Join-Path (Get-WinFastDataDir) 'logs' ('winfast_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss')))
+    # Windows PowerShell 5.1's Join-Path takes only two paths, so join in steps.
+    $logName = 'winfast_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss')
+    $state.LogPath = Join-Path (Join-Path (Get-WinFastDataDir) 'logs') $logName
     $state.LogLock = [hashtable]::Synchronized(@{})
     $state.SyncRoot = [hashtable]::Synchronized(@{})
     $state.Pool = $null

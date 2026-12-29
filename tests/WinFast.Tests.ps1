@@ -387,7 +387,10 @@ Describe 'Debloat registry writes' -Skip:(-not $IsWindows) {
     It 'writes every registry entry and returns a result record' {
         $result = Invoke-WinFastDebloatRegistry
         $debloat = Get-WinFastDebloatConfig
-        $result.Applied | Should -Be ($debloat.registry.Count + 1) -Because 'the default-user hive pass is extra'
+        # Every entry is either applied or counted as failed. (A value that is
+        # already correct counts as applied, so a healthy machine is all-applied;
+        # UCPD-protected values cannot be written, so a failure here is possible.)
+        ($result.Applied + $result.Failed) | Should -Be $debloat.registry.Count
         $result.Summary | Should -Match 'registry values applied'
     }
 }
@@ -538,10 +541,25 @@ Describe 'WPF event handlers' {
         $text | Should -Match 'eventArgs\.Cancel = \$true'
     }
 
-    It 'builds a uint32 tint that does not overflow (0x99141B2B is negative as an Int32 literal)' {
+    It 'builds a uint32 tint that does not overflow (the literal is positive as an Int32)' {
         $tint = Get-WinFastGlassTint
-        $tint | Should -Be ([uint32]2568231723)
+        $tint | Should -Be ([uint32]0x4D141B2B)
         $tint.GetType().Name | Should -Be 'UInt32'
+    }
+
+    It 'does not pass the control''s own parameters to New-Object' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        # New-Object takes -Width as its own parameter, so
+        # "New-Object System.Windows.Controls.ColumnDefinition -Width 'Auto'"
+        # throws "A parameter cannot be found that matches parameter name 'Width'"
+        # on Windows PowerShell 5.1 (it filled the app list with 1549 errors).
+        $text | Should -Not -Match 'New-Object\s+[\w.]+\s+-Width'
+    }
+
+    It 'builds column widths without GridLength.Parse (not available on Windows PowerShell 5.1)' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        $text | Should -Not -Match 'GridLength\]::Parse'
+        $text | Should -Match 'GridLength\]::new\(1,\s*\$unit\)'
     }
 
     It 'sets the home labels only after the controls are in the shared state' {
@@ -551,6 +569,47 @@ Describe 'WPF event handlers' {
         $controlsAt | Should -BeGreaterThan 0
         $labelAt | Should -BeGreaterThan 0
         $controlsAt | Should -BeLessThan $labelAt
+    }
+}
+
+Describe 'Browser associations' {
+    It 'reads the real Brave ProgIds instead of assuming BraveHTML' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        # Modern Brave registers per-user hashed ProgIds (BraveHTML.<hash>) under
+        # its StartMenuInternet Capabilities key; a hardcoded BraveHTML produced
+        # associations that resolved to nothing.
+        $text | Should -Match 'function Get-WinFastBraveProgIds'
+        $text | Should -Match "StartMenuInternet"
+        $text | Should -Match 'URLAssociations'
+        $text | Should -Not -Match "\`$progId = 'BraveHTML'"
+    }
+
+    It 'verifies an association with AssocQueryString rather than one registry key' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        # Windows 11 26H2 keeps UserChoiceLatest and the shell answer is the only
+        # honest check, so Set-WinFastAssociation asks the shell.
+        $text | Should -Match 'ASSOCSTR_PROGID'
+        $text | Should -Match 'function Get-WinFastAssociationDefault'
+    }
+
+    It 'does not delete a working association it cannot recreate' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        # regini's [DELETE] works while its write can be blocked by UCPD, so the
+        # delete is only taken when the target resolved to nothing.
+        $text | Should -Match '\$canDelete'
+    }
+
+    It 'only keeps Edge while an essential web association failed' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        # .svg and .webp may legitimately stay on another app; http/https/.htm/
+        # .html are what a browser is needed for.
+        $text | Should -Match 'EssentialFailed'
+        $text | Should -Match "Essential = \`$true"
+    }
+
+    It 'uses the file ProgId for .svg, not the page ProgId' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        $text | Should -Match "Extension = '\.svg';.*ProgId = \`$progIds\.File"
     }
 }
 

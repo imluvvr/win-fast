@@ -143,30 +143,19 @@ function Get-WinFastDriverPlan {
         }
     }
 
-    # --- Other devices with a missing/erroring driver, or a Microsoft basic driver ---
-    foreach ($kind in @(
-        @{ Class = 'Net'; Name = 'Network adapter'; Winget = $null },
-        @{ Class = 'Bluetooth'; Name = 'Bluetooth'; Winget = $null },
-        @{ Class = 'MEDIA'; Name = 'Audio device'; Winget = $null },
-        @{ Class = 'SCSIAdapter'; Name = 'Storage controller'; Winget = $null })) {
-        $problem = @(Get-WinFastProblemDevices -Class $kind.Class)
-        foreach ($device in $problem) {
-            if ($device.DriverProvider -eq 'Microsoft' -and $device.DriverVersion -match '^\d+\.\d+\.\d+\.\d+$') {
-                # A Microsoft inbox driver for real hardware means the vendor
-                # package was never installed; let Windows Update look for it.
-                $items += [pscustomobject]@{
-                    Kind = $kind.Class; Vendor = (Get-WinFastDeviceVendorFromId -DeviceId $device.DeviceId); Name = $device.Name
-                    Current = $device.DriverVersion; Method = 'windows-update'; Url = $null; Version = ''
-                    Args = @(); DduNeeded = $false; Status = 'planned'; Detail = 'Microsoft driver in place; asking Windows Update'
-                    PnpDeviceId = $device.DeviceId
-                }
-            } elseif ($device.ConfigManagerErrorCode -ne 0 -or $device.Problem -ne 0) {
-                $items += [pscustomobject]@{
-                    Kind = $kind.Class; Vendor = (Get-WinFastDeviceVendorFromId -DeviceId $device.DeviceId); Name = $device.Name
-                    Current = $device.DriverVersion; Method = 'windows-update'; Url = $null; Version = ''
-                    Args = @(); DduNeeded = $false; Status = 'planned'; Detail = "Device problem $($device.Problem); asking Windows Update"
-                    PnpDeviceId = $device.DeviceId
-                }
+    # --- Devices in the key classes that have a real problem ---
+    # Win32_PnPEntity reports ConfigManagerErrorCode but has no DriverVersion, so
+    # a missing version is not a problem signal (it used to match every device
+    # and sent 37 separate Windows Update lookups at one PC). A device counts as
+    # needing attention only when Windows itself reports an error code for it.
+    $needsAttention = @(Get-WinFastProblemDevices -Classes @('Net', 'Bluetooth', 'MEDIA', 'SCSIAdapter'))
+    if ($needsAttention.Count -gt 0) {
+        foreach ($device in $needsAttention) {
+            $items += [pscustomobject]@{
+                Kind = $device.Class; Vendor = (Get-WinFastDeviceVendorFromId -DeviceId $device.DeviceId); Name = $device.Name
+                Current = $device.DriverVersion; Method = 'windows-update'; Url = $null; Version = ''
+                Args = @(); DduNeeded = $false; Status = 'planned'; Detail = "Windows reports problem code $($device.Problem)"
+                PnpDeviceId = $device.DeviceId
             }
         }
     }
@@ -198,23 +187,46 @@ function Get-WinFastDeviceVendorFromId {
 }
 
 function Get-WinFastProblemDevices {
-    <# .SYNOPSIS PnP devices in a class missing a working driver, or with no driver at all. #>
-    param([Parameter(Mandatory)][string]$Class)
+    <#
+    .SYNOPSIS
+        Devices in the given classes that Windows reports an error code for.
+
+    .DESCRIPTION
+        ConfigManagerErrorCode is the only reliable "this device is not working"
+        signal from Win32_PnPEntity; a missing driver version is not (the class
+        has no DriverVersion property at all). Code 0 means working, so any other
+        code is a device that needs attention - except 22 (the user disabled the
+        device) and 45 (it is not connected), which are not driver problems.
+
+    .PARAMETER Classes
+        PnP class names to inspect (Net, Bluetooth, MEDIA, ...).
+    #>
+    param([Parameter(Mandatory)][string[]]$Classes)
     try {
+        # Driver details live on Win32_PnPSignedDriver, keyed by DeviceID; build
+        # a lookup once rather than querying per device.
+        $drivers = @{}
+        try {
+            foreach ($d in @(Get-CimInstance -ClassName Win32_PnPSignedDriver -ErrorAction SilentlyContinue)) {
+                if ($d.DeviceID) { $drivers[[string]$d.DeviceID] = $d }
+            }
+        } catch { }
         return @(Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop | Where-Object {
-            $_.PNPClass -eq $Class -and ($_.ConfigManagerErrorCode -ne 0 -or -not $_.DriverVersion)
+            $_.PNPClass -in $Classes -and $_.ConfigManagerErrorCode -ne 0 -and $_.ConfigManagerErrorCode -notin 22, 45
         } | ForEach-Object {
+            $device = $_
+            $driver = if ($device.PNPDeviceId -and $drivers.ContainsKey([string]$device.PNPDeviceId)) { $drivers[[string]$device.PNPDeviceId] } else { $null }
             [pscustomobject]@{
-                Name = [string]$_.Name
-                DeviceId = [string]$_.PNPDeviceId
-                DriverProvider = ''
-                DriverVersion = [string]$_.DriverVersion
-                Problem = [int]$_.ConfigManagerErrorCode
+                Class = [string]$device.PNPClass
+                Name = [string]$device.Name
+                DeviceId = [string]$device.PNPDeviceId
+                DriverProvider = if ($driver) { [string]$driver.DriverProviderName } else { '' }
+                DriverVersion = if ($driver) { [string]$driver.DriverVersion } else { '' }
+                Problem = [int]$device.ConfigManagerErrorCode
             }
         })
     } catch { return @() }
 }
-
 function Get-WinFastDriverReport {
     <#
     .SYNOPSIS
@@ -670,6 +682,11 @@ function Invoke-WinFastDriverInstall {
     $results = @()
     $total = [Math]::Max(@($Plan).Count, 1)
     $index = 0
+    # Windows Update is a single batch: one search finds drivers for every device
+    # that needs it, so collect those items and ask once instead of once per
+    # device (37 searches for one PC is a couple of minutes of waiting).
+    $updateItems = @($Plan | Where-Object { $_.Method -eq 'windows-update' })
+    $Plan = @($Plan | Where-Object { $_.Method -ne 'windows-update' })
     foreach ($item in $Plan) {
         $index++
         $percent = 50 + [int]([math]::Floor($index * 20 / $total))
@@ -690,6 +707,13 @@ function Invoke-WinFastDriverInstall {
             $results += $result
         } catch {
             $results += [pscustomobject]@{ Name = $item.Name; Ok = $false; Detail = $_.Exception.Message }
+        }
+    }
+    if ($updateItems.Count -gt 0) {
+        if ($OnProgress) { try { & $OnProgress 72 "Asking Windows Update for $($updateItems.Count) driver(s)..." } catch { } }
+        $wuOk = Invoke-WinFastWindowsUpdateDrivers
+        foreach ($item in $updateItems) {
+            $results += [pscustomobject]@{ Name = $item.Name; Ok = $wuOk; Detail = $(if ($wuOk) { 'Windows Update pass ran' } else { 'Windows Update driver install failed' }) }
         }
     }
     $installed = @($results | Where-Object { $_.Ok -and -not $_.Skipped })
