@@ -523,6 +523,37 @@ Describe 'One-liner delivery' {
     }
 }
 
+Describe 'WPF event handlers' {
+    It 'never names a handler parameter $args (it is PowerShell''s automatic variable)' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        # param($sender, $args) never binds: $args is the automatic variable, so
+        # the handler sees an empty array and $args.ChangedButton is null.
+        $text | Should -Not -Match 'param\(\s*\$sender\s*,\s*\$args\s*\)'
+        $text | Should -Not -Match 'param\(\s*\$args\s*\)'
+    }
+
+    It 'passes the real event arguments to the drag and close handlers' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        $text | Should -Match 'eventArgs\.ChangedButton'
+        $text | Should -Match 'eventArgs\.Cancel = \$true'
+    }
+
+    It 'builds a uint32 tint that does not overflow (0x99141B2B is negative as an Int32 literal)' {
+        $tint = Get-WinFastGlassTint
+        $tint | Should -Be ([uint32]2568231723)
+        $tint.GetType().Name | Should -Be 'UInt32'
+    }
+
+    It 'sets the home labels only after the controls are in the shared state' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        $controlsAt = $text.IndexOf('Initialize-WinFastControls -Window $state.Form', [StringComparison]::Ordinal)
+        $labelAt = $text.IndexOf('$state.TitleSubtitle.Text =', [StringComparison]::Ordinal)
+        $controlsAt | Should -BeGreaterThan 0
+        $labelAt | Should -BeGreaterThan 0
+        $controlsAt | Should -BeLessThan $labelAt
+    }
+}
+
 Describe 'Compiled script' {
     It 'parses without syntax errors' {
         $tokens = $null

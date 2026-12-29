@@ -128,8 +128,8 @@ function Install-WinFastApps {
         $detail = ''
         $wingetId = [string]$entry.winget
         if ($winget -and $wingetId) {
-            $args = @('install', '--id', $wingetId, '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity')
-            $run = Invoke-WinFastNative -FilePath $winget.Source -Arguments $args -TimeoutSeconds 1200 -Component 'Apps'
+            $arguments = @('install', '--id', $wingetId, '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity')
+            $run = Invoke-WinFastNative -FilePath $winget.Source -Arguments $arguments -TimeoutSeconds 1200 -Component 'Apps'
             # 0 ok; 3010/1641 installed pending restart; -1978335135 already installed.
             $ok = ($run.ExitCode -eq 0 -or $run.ExitCode -eq 3010 -or $run.ExitCode -eq 1641 -or $run.ExitCode -eq -1978335135)
             $detail = "WinGet exit $($run.ExitCode)"

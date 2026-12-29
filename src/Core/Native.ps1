@@ -57,10 +57,12 @@ namespace WinFastNative {
         public const int ACCENT_ENABLE_BLURBEHIND = 3;
         public const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
 
-        // 0x01 | 0x02 | 0x04 = draw border, accent on borders, blur all areas.
-        private const int ACCENT_FLAGS = 0x20 | 0x40 | 0x80 | 0x100;
+        // The value the widely used SetWindowCompositionAttribute samples pass; 2
+        // is "draw the accent across the whole window".
+        private const int ACCENT_FLAGS = 2;
 
-        public static void SetAccent(IntPtr hwnd, int state, uint gradientColor) {
+        /// <summary>Applies an accent (blur/acrylic) policy. Returns false when Windows rejects it.</summary>
+        public static bool SetAccent(IntPtr hwnd, int state, uint gradientColor) {
             AccentPolicy policy = new AccentPolicy();
             policy.AccentState = state;
             policy.AccentFlags = state == ACCENT_ENABLE_ACRYLICBLURBEHIND ? ACCENT_FLAGS : 0;
@@ -74,7 +76,7 @@ namespace WinFastNative {
                 data.Attribute = 19; // WCA_ACCENT_POLICY
                 data.Data = ptr;
                 data.SizeOfData = size;
-                SetWindowCompositionAttribute(hwnd, ref data);
+                return SetWindowCompositionAttribute(hwnd, ref data) != 0;
             } finally {
                 Marshal.FreeHGlobal(ptr);
             }
@@ -340,8 +342,8 @@ function Invoke-WinFastRobocopy {
         [string[]]$Extra = @(),
         [string]$Component = 'Copy'
     )
-    $args = @($Source, $Destination, '/E', '/R:2', '/W:2', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') + $Extra
-    $result = Invoke-WinFastNative -FilePath 'robocopy.exe' -Arguments $args -Component $Component -Quiet
+    $arguments = @($Source, $Destination, '/E', '/R:2', '/W:2', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') + $Extra
+    $result = Invoke-WinFastNative -FilePath 'robocopy.exe' -Arguments $arguments -Component $Component -Quiet
     if ($result.ExitCode -ge 8) {
         throw "robocopy failed with exit code $($result.ExitCode): $($result.Output)"
     }

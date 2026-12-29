@@ -113,7 +113,10 @@ function Invoke-WinFastDebloatRegistry {
                     $regType = switch ($type) { 'DWORD' { 'REG_DWORD' } 'QWORD' { 'REG_QWORD' } 'EXPANDSTRING' { 'REG_EXPAND_SZ' } default { 'REG_SZ' } }
                     $nameArg = if ([string]::IsNullOrEmpty([string]$entry.name)) { '/ve' } else { "/v `"$($entry.name)`"" }
                     $value = [string]$entry.value
-                    if ($type -eq 'DWORD') { $value = [string]([uint32]([int64]$value -band 0xFFFFFFFF)) }
+                    # 0xFFFFFFFF as a literal is Int32 -1, so mask with the long
+                    # form; and cast after masking, since [uint32] on a value such
+                    # as -1 throws "either too large or too small".
+                    if ($type -eq 'DWORD') { $value = [string]([uint32](([int64]$value) -band 4294967295)) }
                     $path = "HKU\$defaultHive\$($entry.path)"
                     $cmd = "reg.exe add `"$path`" $nameArg /t $regType /d `"$value`" /f"
                     $null = Invoke-WinFastShellCommand -CommandLine $cmd -Component 'Registry' -Quiet

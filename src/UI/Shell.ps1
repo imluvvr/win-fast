@@ -351,7 +351,7 @@ function Update-WinFastAppList {
         $check.Tag = $app.Id
         if ($state.SelectedApps.ContainsKey($app.Id)) { $check.IsChecked = $true }
         $check.Add_Click({
-            param($sender, $args)
+            param($sender, $eventArgs)
             $s = $global:WinFast
             $id = [string]$sender.Tag
             if ($sender.IsChecked -eq $true) { $s.SelectedApps[$id] = $true } else { $s.SelectedApps.Remove($id) }
@@ -612,27 +612,29 @@ function Start-WinFastUi {
         }
     }
 
+    # Controls are only in the shared state after Initialize-WinFastControls, so
+    # it runs before anything below touches a named control.
+    $state.CurrentPage = 'Home'
+    $state.SelectedApps = [hashtable]::Synchronized(@{})
+    Initialize-WinFastWindowChrome -Window $state.Form
+    Initialize-WinFastControls -Window $state.Form
+
     $state.Form.Title = "WinFast $WinFastVersion"
     $state.TitleSubtitle.Text = "Windows, faster.  v$WinFastVersion"
     $appCount = @((Get-WinFastAppCatalog).PSObject.Properties).Count
     $state.HomeVersionLabel.Text = "WinFast $WinFastVersion  -  Windows 10 and 11  -  $appCount apps ready to install"
-    $state.CurrentPage = 'Home'
-    $state.SelectedApps = [hashtable]::Synchronized(@{})
-
-    Initialize-WinFastWindowChrome -Window $state.Form
-    Initialize-WinFastControls -Window $state.Form
 
     # Closing while a job runs asks first. The prompt is posted rather than
     # shown inside the Closing handler: a nested modal loop there re-enters
     # Closing when the dialog closes.
     $state.Form.Add_Closing({
-        param($sender, $args)
+        param($sender, $eventArgs)
         $s = $global:WinFast
         if ($s.ForceClose) { return }
         $busy = ($s.Reinstall -and [string]$s.Reinstall.Stage -in @('iso', 'prepare', 'usb-wait', 'usb-pick', 'flashing')) -or
                 ($s.Setup -and [bool]$s.Setup.Running)
         if ($busy) {
-            $args.Cancel = $true
+            $eventArgs.Cancel = $true
             [void]$s.Form.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [System.Action]{
                 Close-WinFastWindow
             })

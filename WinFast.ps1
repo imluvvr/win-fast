@@ -3241,10 +3241,12 @@ namespace WinFastNative {
         public const int ACCENT_ENABLE_BLURBEHIND = 3;
         public const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
 
-        // 0x01 | 0x02 | 0x04 = draw border, accent on borders, blur all areas.
-        private const int ACCENT_FLAGS = 0x20 | 0x40 | 0x80 | 0x100;
+        // The value the widely used SetWindowCompositionAttribute samples pass; 2
+        // is "draw the accent across the whole window".
+        private const int ACCENT_FLAGS = 2;
 
-        public static void SetAccent(IntPtr hwnd, int state, uint gradientColor) {
+        /// <summary>Applies an accent (blur/acrylic) policy. Returns false when Windows rejects it.</summary>
+        public static bool SetAccent(IntPtr hwnd, int state, uint gradientColor) {
             AccentPolicy policy = new AccentPolicy();
             policy.AccentState = state;
             policy.AccentFlags = state == ACCENT_ENABLE_ACRYLICBLURBEHIND ? ACCENT_FLAGS : 0;
@@ -3258,7 +3260,7 @@ namespace WinFastNative {
                 data.Attribute = 19; // WCA_ACCENT_POLICY
                 data.Data = ptr;
                 data.SizeOfData = size;
-                SetWindowCompositionAttribute(hwnd, ref data);
+                return SetWindowCompositionAttribute(hwnd, ref data) != 0;
             } finally {
                 Marshal.FreeHGlobal(ptr);
             }
@@ -3524,8 +3526,8 @@ function Invoke-WinFastRobocopy {
         [string[]]$Extra = @(),
         [string]$Component = 'Copy'
     )
-    $args = @($Source, $Destination, '/E', '/R:2', '/W:2', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') + $Extra
-    $result = Invoke-WinFastNative -FilePath 'robocopy.exe' -Arguments $args -Component $Component -Quiet
+    $arguments = @($Source, $Destination, '/E', '/R:2', '/W:2', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') + $Extra
+    $result = Invoke-WinFastNative -FilePath 'robocopy.exe' -Arguments $arguments -Component $Component -Quiet
     if ($result.ExitCode -ge 8) {
         throw "robocopy failed with exit code $($result.ExitCode): $($result.Output)"
     }
@@ -4140,7 +4142,10 @@ function Invoke-WinFastDebloatRegistry {
                     $regType = switch ($type) { 'DWORD' { 'REG_DWORD' } 'QWORD' { 'REG_QWORD' } 'EXPANDSTRING' { 'REG_EXPAND_SZ' } default { 'REG_SZ' } }
                     $nameArg = if ([string]::IsNullOrEmpty([string]$entry.name)) { '/ve' } else { "/v `"$($entry.name)`"" }
                     $value = [string]$entry.value
-                    if ($type -eq 'DWORD') { $value = [string]([uint32]([int64]$value -band 0xFFFFFFFF)) }
+                    # 0xFFFFFFFF as a literal is Int32 -1, so mask with the long
+                    # form; and cast after masking, since [uint32] on a value such
+                    # as -1 throws "either too large or too small".
+                    if ($type -eq 'DWORD') { $value = [string]([uint32](([int64]$value) -band 4294967295)) }
                     $path = "HKU\$defaultHive\$($entry.path)"
                     $cmd = "reg.exe add `"$path`" $nameArg /t $regType /d `"$value`" /f"
                     $null = Invoke-WinFastShellCommand -CommandLine $cmd -Component 'Registry' -Quiet
@@ -4399,6 +4404,52 @@ function Invoke-WinFastDebloatAction_disable-widgets {
 # window, rounded corners on Windows 11, a dark title bar, and the glass
 # control styles that live in assets/WinFast.xaml.
 
+function Get-WinFastGlassTint {
+    <#
+    .SYNOPSIS
+        The acrylic tint colour as an unsigned 32-bit ABGR value.
+
+    .DESCRIPTION
+        A=0x99, B=0x14, G=0x1B, R=0x2B (a dark translucent blue). Written as a
+        decimal on purpose: the hex literal 0x99141B2B is a negative Int32 in
+        PowerShell, and casting that to [uint32] throws "value was either too
+        large or too small".
+    #>
+    [uint32]$tint = 2568231723
+    return $tint
+}
+
+function Set-WinFastGlassFallback {
+    <#
+    .SYNOPSIS
+        A readable dark background for when the acrylic backdrop is unavailable.
+
+    .DESCRIPTION
+        The root border is only 40% opaque so the acrylic blur shows through it.
+        Without the blur that alone would be a very see-through window, so the
+        backdrop is swapped for this near-opaque dark brush instead.
+    #>
+    param([Parameter(Mandatory)][System.Windows.Window]$Window)
+    try {
+        $root = $Window.FindName('RootBorder')
+        if ($null -eq $root) { return }
+        $brush = [System.Windows.Media.LinearGradientBrush]::new()
+        $brush.StartPoint = [System.Windows.Point]::new(0, 0)
+        $brush.EndPoint = [System.Windows.Point]::new(1, 1)
+        $stops = @(
+            @{ Color = [System.Windows.Media.Color]::FromArgb(0xE6, 0x14, 0x1B, 0x2B); Offset = 0 },
+            @{ Color = [System.Windows.Media.Color]::FromArgb(0xE6, 0x0C, 0x12, 0x20); Offset = 0.55 },
+            @{ Color = [System.Windows.Media.Color]::FromArgb(0xE6, 0x14, 0x10, 0x24); Offset = 1 }
+        )
+        foreach ($stop in $stops) {
+            $brush.GradientStops.Add([System.Windows.Media.GradientStop]::new($stop.Color, [double]$stop.Offset))
+        }
+        $root.Background = $brush
+    } catch {
+        Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Fallback background could not be applied: $($_.Exception.Message)"
+    }
+}
+
 function Set-WinFastGlassBackdrop {
     <#
     .SYNOPSIS
@@ -4418,13 +4469,25 @@ function Set-WinFastGlassBackdrop {
     param([Parameter(Mandatory)][System.IntPtr]$Handle)
 
     Initialize-WinFastNative
-    $tint = [uint32]0x99141B2B  # A=0x99, B=0x14, G=0x1B, R=0x2B
+    $tint = Get-WinFastGlassTint
     try {
-        [WinFastNative.User32]::SetAccent($Handle, [WinFastNative.User32]::ACCENT_ENABLE_ACRYLICBLURBEHIND, $tint)
+        # Acrylic first (Windows 10 1803+ / 11), then the older blur-behind
+        # accent. Both are applied with the accent policy; whichever one the
+        # OS accepts is kept.
+        $applied = [WinFastNative.User32]::SetAccent($Handle, [WinFastNative.User32]::ACCENT_ENABLE_ACRYLICBLURBEHIND, $tint)
+        if (-not $applied) {
+            $applied = [WinFastNative.User32]::SetAccent($Handle, [WinFastNative.User32]::ACCENT_ENABLE_BLURBEHIND, $tint)
+        }
         [WinFastNative.User32]::SetDarkTitle($Handle, $true)
+        [WinFastNative.User32]::SetRoundedCorners($Handle)
+        if (-not $applied) {
+            Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message 'Windows rejected every accent policy; using the opaque background.'
+            return $false
+        }
+        Write-WinFastLog -Component 'Glass' -Message 'Glass backdrop applied.'
         return $true
     } catch {
-        Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Acrylic backdrop unavailable: $($_.Exception.Message)"
+        Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Glass backdrop unavailable: $($_.Exception.Message)"
         return $false
     }
 }
@@ -4432,24 +4495,27 @@ function Set-WinFastGlassBackdrop {
 function Register-WinFastWindowDrag {
     <#
     .SYNOPSIS
-        Lets the custom title bar drag the window.
+        Lets the user drag the window from its empty areas and its title bar.
 
     .DESCRIPTION
-        The window has WindowStyle=None, so WPF's built-in title-bar drag does not
-        apply. Window.DragMove() does the same job and works on every Windows
-        version. A left click on the title bar when a child control has not
-        already handled the event starts the drag; the handler is attached to the
-        title bar Grid, so buttons on it still receive their clicks.
+        The window has WindowStyle=None and WindowChrome CaptionHeight=0, so WPF's
+        built-in title-bar drag does not happen. Window.DragMove() does the same
+        job on every Windows version. The handler sits on the root Border, and a
+        WPF routed event that a control has already handled (a Button click, a
+        TextBox click) does not reach it, so only empty background drags the
+        window.
     #>
     param([Parameter(Mandatory)][System.Windows.Window]$Window)
 
-    $titleBar = $Window.FindName('TitleBar')
-    if (-not $titleBar) { return }
-    # The event handler runs long after this function returns, so it cannot
-    # use this function's local $Window: read the window from the shared state.
-    $titleBar.Add_MouseLeftButtonDown({
-        param($sender, $args)
-        if ($args.ChangedButton -ne [System.Windows.Input.MouseButton]::Left) { return }
+    $target = $Window.FindName('RootBorder')
+    if ($null -eq $target) { $target = $Window.FindName('TitleBar') }
+    if ($null -eq $target) { return }
+    # The handler runs long after this function returns, so it must not capture
+    # this function's local $Window: read the window from the shared state.
+    $target.Add_MouseLeftButtonDown({
+        param($sender, $eventArgs)
+        if ($eventArgs.ChangedButton -ne [System.Windows.Input.MouseButton]::Left) { return }
+        if ($eventArgs.ClickCount -gt 1) { return }
         try { $global:WinFast.Form.DragMove() } catch { }
     })
 }
@@ -4467,13 +4533,21 @@ function Initialize-WinFastWindowChrome {
     param([Parameter(Mandatory)][System.Windows.Window]$Window)
     $Window.Add_Loaded({
         # Runs when the window is shown, after this function has returned.
+        $form = $global:WinFast.Form
+        # Each step is independent: a failure in one must not skip the others
+        # (a failed backdrop used to skip drag registration).
+        $backdropOk = $false
         try {
-            $form = $global:WinFast.Form
             $helper = New-Object System.Windows.Interop.WindowInteropHelper $form
-            [void](Set-WinFastGlassBackdrop -Handle $helper.Handle)
+            $backdropOk = [bool](Set-WinFastGlassBackdrop -Handle $helper.Handle)
+        } catch {
+            Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Acrylic backdrop failed: $($_.Exception.Message)"
+        }
+        if (-not $backdropOk) { Set-WinFastGlassFallback -Window $form }
+        try {
             Register-WinFastWindowDrag -Window $form
         } catch {
-            Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Window dress-up failed: $($_.Exception.Message)"
+            Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Window drag could not be attached: $($_.Exception.Message)"
         }
     })
 }
@@ -4856,7 +4930,7 @@ function Update-WinFastAppList {
         $check.Tag = $app.Id
         if ($state.SelectedApps.ContainsKey($app.Id)) { $check.IsChecked = $true }
         $check.Add_Click({
-            param($sender, $args)
+            param($sender, $eventArgs)
             $s = $global:WinFast
             $id = [string]$sender.Tag
             if ($sender.IsChecked -eq $true) { $s.SelectedApps[$id] = $true } else { $s.SelectedApps.Remove($id) }
@@ -5117,27 +5191,29 @@ function Start-WinFastUi {
         }
     }
 
+    # Controls are only in the shared state after Initialize-WinFastControls, so
+    # it runs before anything below touches a named control.
+    $state.CurrentPage = 'Home'
+    $state.SelectedApps = [hashtable]::Synchronized(@{})
+    Initialize-WinFastWindowChrome -Window $state.Form
+    Initialize-WinFastControls -Window $state.Form
+
     $state.Form.Title = "WinFast $WinFastVersion"
     $state.TitleSubtitle.Text = "Windows, faster.  v$WinFastVersion"
     $appCount = @((Get-WinFastAppCatalog).PSObject.Properties).Count
     $state.HomeVersionLabel.Text = "WinFast $WinFastVersion  -  Windows 10 and 11  -  $appCount apps ready to install"
-    $state.CurrentPage = 'Home'
-    $state.SelectedApps = [hashtable]::Synchronized(@{})
-
-    Initialize-WinFastWindowChrome -Window $state.Form
-    Initialize-WinFastControls -Window $state.Form
 
     # Closing while a job runs asks first. The prompt is posted rather than
     # shown inside the Closing handler: a nested modal loop there re-enters
     # Closing when the dialog closes.
     $state.Form.Add_Closing({
-        param($sender, $args)
+        param($sender, $eventArgs)
         $s = $global:WinFast
         if ($s.ForceClose) { return }
         $busy = ($s.Reinstall -and [string]$s.Reinstall.Stage -in @('iso', 'prepare', 'usb-wait', 'usb-pick', 'flashing')) -or
                 ($s.Setup -and [bool]$s.Setup.Running)
         if ($busy) {
-            $args.Cancel = $true
+            $eventArgs.Cancel = $true
             [void]$s.Form.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [System.Action]{
                 Close-WinFastWindow
             })
@@ -8123,8 +8199,8 @@ function Invoke-WinFastDduClean {
     try {
         $exe = Get-WinFastDduExe
         $flag = switch ($Vendor) { 'NVIDIA' { '-cleanNvidia' } 'AMD' { '-cleanAmd' } 'Intel' { '-cleanIntel' } default { '-cleanall' } }
-        $args = @('-silent', $flag, '-norestart', '-nosafemodemsg', '-removephysx', '-removegfe')
-        $result = Invoke-WinFastNative -FilePath $exe -Arguments $args -TimeoutSeconds 900 -Component 'DDU'
+        $arguments = @('-silent', $flag, '-norestart', '-nosafemodemsg', '-removephysx', '-removegfe')
+        $result = Invoke-WinFastNative -FilePath $exe -Arguments $arguments -TimeoutSeconds 900 -Component 'DDU'
         Write-WinFastLog -Component 'DDU' -Message "DDU finished with exit code $($result.ExitCode)."
         if ($OnStatus) { try { & $OnStatus "Graphics driver cleaned with DDU." } catch { } }
         return $true
@@ -8372,8 +8448,8 @@ function Install-WinFastApps {
         $detail = ''
         $wingetId = [string]$entry.winget
         if ($winget -and $wingetId) {
-            $args = @('install', '--id', $wingetId, '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity')
-            $run = Invoke-WinFastNative -FilePath $winget.Source -Arguments $args -TimeoutSeconds 1200 -Component 'Apps'
+            $arguments = @('install', '--id', $wingetId, '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity')
+            $run = Invoke-WinFastNative -FilePath $winget.Source -Arguments $arguments -TimeoutSeconds 1200 -Component 'Apps'
             # 0 ok; 3010/1641 installed pending restart; -1978335135 already installed.
             $ok = ($run.ExitCode -eq 0 -or $run.ExitCode -eq 3010 -or $run.ExitCode -eq 1641 -or $run.ExitCode -eq -1978335135)
             $detail = "WinGet exit $($run.ExitCode)"

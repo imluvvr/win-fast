@@ -641,8 +641,8 @@ function Invoke-WinFastDduClean {
     try {
         $exe = Get-WinFastDduExe
         $flag = switch ($Vendor) { 'NVIDIA' { '-cleanNvidia' } 'AMD' { '-cleanAmd' } 'Intel' { '-cleanIntel' } default { '-cleanall' } }
-        $args = @('-silent', $flag, '-norestart', '-nosafemodemsg', '-removephysx', '-removegfe')
-        $result = Invoke-WinFastNative -FilePath $exe -Arguments $args -TimeoutSeconds 900 -Component 'DDU'
+        $arguments = @('-silent', $flag, '-norestart', '-nosafemodemsg', '-removephysx', '-removegfe')
+        $result = Invoke-WinFastNative -FilePath $exe -Arguments $arguments -TimeoutSeconds 900 -Component 'DDU'
         Write-WinFastLog -Component 'DDU' -Message "DDU finished with exit code $($result.ExitCode)."
         if ($OnStatus) { try { & $OnStatus "Graphics driver cleaned with DDU." } catch { } }
         return $true

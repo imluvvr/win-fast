@@ -2,6 +2,52 @@
 # window, rounded corners on Windows 11, a dark title bar, and the glass
 # control styles that live in assets/WinFast.xaml.
 
+function Get-WinFastGlassTint {
+    <#
+    .SYNOPSIS
+        The acrylic tint colour as an unsigned 32-bit ABGR value.
+
+    .DESCRIPTION
+        A=0x99, B=0x14, G=0x1B, R=0x2B (a dark translucent blue). Written as a
+        decimal on purpose: the hex literal 0x99141B2B is a negative Int32 in
+        PowerShell, and casting that to [uint32] throws "value was either too
+        large or too small".
+    #>
+    [uint32]$tint = 2568231723
+    return $tint
+}
+
+function Set-WinFastGlassFallback {
+    <#
+    .SYNOPSIS
+        A readable dark background for when the acrylic backdrop is unavailable.
+
+    .DESCRIPTION
+        The root border is only 40% opaque so the acrylic blur shows through it.
+        Without the blur that alone would be a very see-through window, so the
+        backdrop is swapped for this near-opaque dark brush instead.
+    #>
+    param([Parameter(Mandatory)][System.Windows.Window]$Window)
+    try {
+        $root = $Window.FindName('RootBorder')
+        if ($null -eq $root) { return }
+        $brush = [System.Windows.Media.LinearGradientBrush]::new()
+        $brush.StartPoint = [System.Windows.Point]::new(0, 0)
+        $brush.EndPoint = [System.Windows.Point]::new(1, 1)
+        $stops = @(
+            @{ Color = [System.Windows.Media.Color]::FromArgb(0xE6, 0x14, 0x1B, 0x2B); Offset = 0 },
+            @{ Color = [System.Windows.Media.Color]::FromArgb(0xE6, 0x0C, 0x12, 0x20); Offset = 0.55 },
+            @{ Color = [System.Windows.Media.Color]::FromArgb(0xE6, 0x14, 0x10, 0x24); Offset = 1 }
+        )
+        foreach ($stop in $stops) {
+            $brush.GradientStops.Add([System.Windows.Media.GradientStop]::new($stop.Color, [double]$stop.Offset))
+        }
+        $root.Background = $brush
+    } catch {
+        Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Fallback background could not be applied: $($_.Exception.Message)"
+    }
+}
+
 function Set-WinFastGlassBackdrop {
     <#
     .SYNOPSIS
@@ -21,13 +67,25 @@ function Set-WinFastGlassBackdrop {
     param([Parameter(Mandatory)][System.IntPtr]$Handle)
 
     Initialize-WinFastNative
-    $tint = [uint32]0x99141B2B  # A=0x99, B=0x14, G=0x1B, R=0x2B
+    $tint = Get-WinFastGlassTint
     try {
-        [WinFastNative.User32]::SetAccent($Handle, [WinFastNative.User32]::ACCENT_ENABLE_ACRYLICBLURBEHIND, $tint)
+        # Acrylic first (Windows 10 1803+ / 11), then the older blur-behind
+        # accent. Both are applied with the accent policy; whichever one the
+        # OS accepts is kept.
+        $applied = [WinFastNative.User32]::SetAccent($Handle, [WinFastNative.User32]::ACCENT_ENABLE_ACRYLICBLURBEHIND, $tint)
+        if (-not $applied) {
+            $applied = [WinFastNative.User32]::SetAccent($Handle, [WinFastNative.User32]::ACCENT_ENABLE_BLURBEHIND, $tint)
+        }
         [WinFastNative.User32]::SetDarkTitle($Handle, $true)
+        [WinFastNative.User32]::SetRoundedCorners($Handle)
+        if (-not $applied) {
+            Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message 'Windows rejected every accent policy; using the opaque background.'
+            return $false
+        }
+        Write-WinFastLog -Component 'Glass' -Message 'Glass backdrop applied.'
         return $true
     } catch {
-        Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Acrylic backdrop unavailable: $($_.Exception.Message)"
+        Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Glass backdrop unavailable: $($_.Exception.Message)"
         return $false
     }
 }
@@ -35,24 +93,27 @@ function Set-WinFastGlassBackdrop {
 function Register-WinFastWindowDrag {
     <#
     .SYNOPSIS
-        Lets the custom title bar drag the window.
+        Lets the user drag the window from its empty areas and its title bar.
 
     .DESCRIPTION
-        The window has WindowStyle=None, so WPF's built-in title-bar drag does not
-        apply. Window.DragMove() does the same job and works on every Windows
-        version. A left click on the title bar when a child control has not
-        already handled the event starts the drag; the handler is attached to the
-        title bar Grid, so buttons on it still receive their clicks.
+        The window has WindowStyle=None and WindowChrome CaptionHeight=0, so WPF's
+        built-in title-bar drag does not happen. Window.DragMove() does the same
+        job on every Windows version. The handler sits on the root Border, and a
+        WPF routed event that a control has already handled (a Button click, a
+        TextBox click) does not reach it, so only empty background drags the
+        window.
     #>
     param([Parameter(Mandatory)][System.Windows.Window]$Window)
 
-    $titleBar = $Window.FindName('TitleBar')
-    if (-not $titleBar) { return }
-    # The event handler runs long after this function returns, so it cannot
-    # use this function's local $Window: read the window from the shared state.
-    $titleBar.Add_MouseLeftButtonDown({
-        param($sender, $args)
-        if ($args.ChangedButton -ne [System.Windows.Input.MouseButton]::Left) { return }
+    $target = $Window.FindName('RootBorder')
+    if ($null -eq $target) { $target = $Window.FindName('TitleBar') }
+    if ($null -eq $target) { return }
+    # The handler runs long after this function returns, so it must not capture
+    # this function's local $Window: read the window from the shared state.
+    $target.Add_MouseLeftButtonDown({
+        param($sender, $eventArgs)
+        if ($eventArgs.ChangedButton -ne [System.Windows.Input.MouseButton]::Left) { return }
+        if ($eventArgs.ClickCount -gt 1) { return }
         try { $global:WinFast.Form.DragMove() } catch { }
     })
 }
@@ -70,13 +131,21 @@ function Initialize-WinFastWindowChrome {
     param([Parameter(Mandatory)][System.Windows.Window]$Window)
     $Window.Add_Loaded({
         # Runs when the window is shown, after this function has returned.
+        $form = $global:WinFast.Form
+        # Each step is independent: a failure in one must not skip the others
+        # (a failed backdrop used to skip drag registration).
+        $backdropOk = $false
         try {
-            $form = $global:WinFast.Form
             $helper = New-Object System.Windows.Interop.WindowInteropHelper $form
-            [void](Set-WinFastGlassBackdrop -Handle $helper.Handle)
+            $backdropOk = [bool](Set-WinFastGlassBackdrop -Handle $helper.Handle)
+        } catch {
+            Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Acrylic backdrop failed: $($_.Exception.Message)"
+        }
+        if (-not $backdropOk) { Set-WinFastGlassFallback -Window $form }
+        try {
             Register-WinFastWindowDrag -Window $form
         } catch {
-            Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Window dress-up failed: $($_.Exception.Message)"
+            Write-WinFastLog -Level 'WARN' -Component 'Glass' -Message "Window drag could not be attached: $($_.Exception.Message)"
         }
     })
 }
