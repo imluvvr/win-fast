@@ -1,0 +1,6 @@
+# Build output: Compile.ps1 regenerates dist/ from src/, config/ and assets/.
+dist/
+
+# Local logs and scratch
+*.log
+.DS_Store
