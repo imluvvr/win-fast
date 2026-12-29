@@ -724,7 +724,9 @@ function New-WinFastResumeTask {
     $copy = Get-WinFastScriptCopyPath
     $dir = Split-Path -Parent $copy
     if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
-    Copy-Item -LiteralPath $scriptSource -Destination $copy -Force
+    if ([System.IO.Path]::GetFullPath($scriptSource) -ne [System.IO.Path]::GetFullPath($copy)) {
+        Copy-Item -LiteralPath $scriptSource -Destination $copy -Force
+    }
 
     $ps = Get-WinFastPowerShellExe
     if (-not $ps) { throw 'Cannot register the resume task: Windows PowerShell was not found.' }

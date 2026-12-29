@@ -1,12 +1,15 @@
 <#
 .SYNOPSIS
-    Builds dist/WinFast.ps1 from src/, config/ and assets/.
+    Builds WinFast.ps1 (at the repo root) from src/, config/ and assets/.
 
 .DESCRIPTION
     WinFast is developed as separate files but shipped as one script. This
     concatenates sources in order, embeds the JSON configs and the XAML
     interface as here-strings, and emits one UTF-8 (with BOM) script that
-    Windows PowerShell 5.1 runs. Run after any change to src, config or assets.
+    Windows PowerShell 5.1 runs. The output is committed, so
+    "irm https://raw.githubusercontent.com/imluvvr/win-fast/main/WinFast.ps1 | iex"
+    runs the tool without cloning anything. Run after any change to src, config
+    or assets.
 
 .PARAMETER Run
     Launch the compiled script after building (Windows only).
@@ -21,8 +24,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$distDir = Join-Path $root 'dist'
-$output = Join-Path $distDir 'WinFast.ps1'
+$output = Join-Path $root 'WinFast.ps1'
+
+# The canonical URL of the built script. It is what the script downloads when
+# it was piped in from the internet (irm ... | iex) and needs a real file to
+# relaunch elevated or to schedule the post-reboot resume.
+$sourceUrl = 'https://raw.githubusercontent.com/imluvvr/win-fast/main/WinFast.ps1'
 
 function Get-SourceText([string]$RelativePath) {
     $path = Join-Path $root $RelativePath
@@ -97,6 +104,7 @@ $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine(')')
 [void]$sb.AppendLine('')
 [void]$sb.AppendLine("`$WinFastVersion = '$buildDate'")
+[void]$sb.AppendLine("`$WinFastSourceUrl = '$sourceUrl'")
 [void]$sb.AppendLine('$ErrorActionPreference = ''Stop''')
 [void]$sb.AppendLine('')
 
@@ -152,8 +160,22 @@ if ($errors -and $errors.Count -gt 0) {
     throw "Compiled script has syntax errors:`n$($first -join "`n")"
 }
 
-New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-[System.IO.File]::WriteAllText($output, $result, [System.Text.UTF8Encoding]::new($true))
+# The script is written as ASCII with no BOM on purpose:
+#   - `irm <url> | iex` keeps a leading UTF-8 BOM as a U+FEFF character in the
+#     string, and the PowerShell parser then fails on the file's first line;
+#   - Windows PowerShell 5.1 reads a .ps1 without a BOM as ANSI, so any
+#     non-ASCII character would turn into mojibake.
+# Non-ASCII text therefore lives in the sources as HTML entities or words.
+$nonAscii = @()
+for ($i = 0; $i -lt $result.Length; $i++) {
+    if ([int]$result[$i] -gt 127) { $nonAscii += [string]$result[$i] }
+}
+if ($nonAscii.Count -gt 0) {
+    $sample = ($nonAscii | Select-Object -Unique | Select-Object -First 10 | ForEach-Object { "'$_' (U+{0:X4})" -f [int][char]$_ }) -join ', '
+    throw "The compiled script must be ASCII: found $($nonAscii.Count) non-ASCII character(s): $sample. Replace them in the sources."
+}
+
+[System.IO.File]::WriteAllText($output, $result, [System.Text.ASCIIEncoding]::new())
 $lines = ($result -split "`n").Count
 Write-Host ("Built {0} ({1:0.0} KB, {2} lines)." -f $output, ((Get-Item -LiteralPath $output).Length / 1KB), $lines)
 

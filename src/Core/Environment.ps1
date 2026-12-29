@@ -43,6 +43,42 @@ function Get-WinFastScriptCopyPath {
     return (Join-Path (Get-WinFastDataDir) 'WinFast.ps1')
 }
 
+function Get-WinFastSelfCopy {
+    <#
+    .SYNOPSIS
+        A real file holding this script, for the elevated relaunch and the
+        post-reboot task.
+
+    .DESCRIPTION
+        When WinFast was started from a file, that file is the answer. When it
+        was piped straight from the internet (irm ... | iex), there is no file
+        at all: the same script is fetched from its canonical URL into the
+        stable copy path, so the elevated child and the reboot task have
+        something to run.
+
+    .PARAMETER Force
+        Re-download even when a copy is already present.
+    #>
+    param([switch]$Force)
+    $state = $global:WinFast
+    $runningFrom = if ($state -and $state.ScriptPath) { [string]$state.ScriptPath } else { '' }
+    if (-not $Force -and $runningFrom -and (Test-Path -LiteralPath $runningFrom)) {
+        return $runningFrom
+    }
+    $copy = Get-WinFastScriptCopyPath
+    $dir = Split-Path -Parent $copy
+    if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
+    if ($Force -or -not (Test-Path -LiteralPath $copy)) {
+        # The script was piped in (no file behind it): fetch the same script
+        # from its canonical URL so the elevated child and the reboot task
+        # have a real file to run.
+        Write-WinFastLog -Component 'WinFast' -Message "Fetching a local copy of WinFast from $WinFastSourceUrl"
+        [void](Save-WinFastDownload -Url $WinFastSourceUrl -Destination $copy)
+    }
+    if ($state) { $state.ScriptPath = $copy }
+    return $copy
+}
+
 function New-WinFastSharedState {
     <# .SYNOPSIS The one hashtable shared by the UI thread and every worker. #>
     $state = [hashtable]::Synchronized(@{})

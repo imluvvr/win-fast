@@ -8,9 +8,9 @@
 
 BeforeAll {
     $script:repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-    $script:compiled = Join-Path $script:repoRoot 'dist/WinFast.ps1'
+    $script:compiled = Join-Path $script:repoRoot 'WinFast.ps1'
     if (-not (Test-Path -LiteralPath $script:compiled)) {
-        throw "dist/WinFast.ps1 is missing. Run Compile.ps1 first."
+        throw "WinFast.ps1 is missing. Run Compile.ps1 first."
     }
     $env:WINFAST_TEST_MODE = '1'
     $env:WINFAST_DATA_DIR = Join-Path ([System.IO.Path]::GetTempPath()) ("winfast-tests-{0}" -f [guid]::NewGuid().ToString('N'))
@@ -462,6 +462,64 @@ Describe 'Worker runspaces' {
         ($results | Where-Object { $_.Name -eq 'one' }).Ok | Should -BeTrue
         ($results | Where-Object { $_.Name -eq 'two' }).Ok | Should -BeFalse
         ($results | Where-Object { $_.Name -eq 'two' }).Error | Should -Match 'boom'
+    }
+}
+
+Describe 'From-a-URL launch' {
+    BeforeAll {
+        $script:originalDataDir = $env:WINFAST_DATA_DIR
+        $script:originalState = $global:WinFast
+    }
+
+    AfterAll {
+        $env:WINFAST_DATA_DIR = $script:originalDataDir
+        $global:WinFast = $script:originalState
+    }
+
+    It 'embeds the canonical source URL in the compiled script' {
+        $WinFastSourceUrl | Should -Match '^https://raw\.githubusercontent\.com/.+/WinFast\.ps1$'
+    }
+
+    It 'returns the running file when the script was started from a file' {
+        $dir = Join-Path $env:WINFAST_DATA_DIR 'launch-file'
+        [void](New-Item -ItemType Directory -Path $dir -Force)
+        $fake = Join-Path $dir 'WinFast.ps1'
+        'fake script' | Set-Content -LiteralPath $fake
+        $global:WinFast = New-WinFastSharedState
+        $global:WinFast.ScriptPath = $fake
+        (Get-WinFastSelfCopy) | Should -Be $fake
+    }
+
+    It 'falls back to the stable ProgramData copy when there is no running file' {
+        $global:WinFast = New-WinFastSharedState
+        $global:WinFast.ScriptPath = ''
+        # Pre-seed the stable copy so no download is attempted in the test.
+        $copy = Get-WinFastScriptCopyPath
+        [void](New-Item -ItemType Directory -Path (Split-Path -Parent $copy) -Force)
+        'cached copy' | Set-Content -LiteralPath $copy
+        (Get-WinFastSelfCopy) | Should -Be $copy
+    }
+
+    It 'keeps the stable copy path under the WinFast data folder' {
+        (Get-WinFastScriptCopyPath) | Should -Be (Join-Path (Get-WinFastDataDir) 'WinFast.ps1')
+    }
+}
+
+Describe 'One-liner delivery' {
+    It 'is pure ASCII with no BOM so irm | iex parses it' {
+        $bytes = [System.IO.File]::ReadAllBytes($script:compiled)
+        # No UTF-8 BOM: irm keeps it as U+FEFF and the parser then fails on line 1.
+        ($bytes.Length -gt 2 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB) | Should -BeFalse
+        $nonAscii = @($bytes | Where-Object { $_ -gt 127 })
+        $nonAscii.Count | Should -Be 0 -Because 'Windows PowerShell 5.1 reads a BOM-less script as ANSI'
+    }
+
+    It 'parses when passed as a string, the way iex receives it' {
+        $text = [System.IO.File]::ReadAllText($script:compiled, [System.Text.Encoding]::ASCII)
+        $tokens = $null
+        $errors = $null
+        [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+        $errors.Count | Should -Be 0
     }
 }
 

@@ -19,7 +19,7 @@ jobs:
 
       - name: Headless self-check
         shell: pwsh
-        run: ./dist/WinFast.ps1 -Headless
+        run: ./WinFast.ps1 -Headless
 
       - name: Pester tests
         shell: pwsh

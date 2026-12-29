@@ -47,11 +47,17 @@ function Start-WinFast {
     # Elevation: the whole tool (BitLocker, DISM, diskpart, service and registry
     # writes) needs an admin token. Relaunching as admin gives a new process and
     # a new window, so this process exits as soon as the child is up.
+    #
+    # Two ways the script can have been started:
+    #   1. from a file (powershell -File WinFast.ps1) -> that file is relaunched
+    #   2. piped straight from the internet (irm .../WinFast.ps1 | iex) -> there
+    #      is no file, so a copy is fetched from the canonical URL first; the
+    #      elevated child and the post-reboot task both need a real file
     if (-not $NoElevate -and -not (Test-WinFastAdmin)) {
         $ps = Get-WinFastPowerShellExe
         if (-not $ps) { $ps = 'powershell.exe' }
-        $scriptPath = $PSCommandPath
-        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$scriptPath`"", '-NoElevate')
+        $launchPath = Get-WinFastSelfCopy
+        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launchPath`"", '-NoElevate')
         if ($Resume) { $argList += '-Resume' }
         Write-Host 'WinFast needs Administrator rights. Relaunching elevated...'
         try {
@@ -66,8 +72,15 @@ function Start-WinFast {
     Write-WinFastLog -Component 'WinFast' -Message "WinFast $WinFastVersion starting (PowerShell $($PSVersionTable.PSVersion), OS $([Environment]::OSVersion.Version), resume=$Resume)."
     Write-WinFastLog -Component 'WinFast' -Message "Log file: $($state.LogPath)"
 
-    # Held for the resume task, which needs a stable script path to copy.
-    $env:WinFastScriptPath = $PSCommandPath
+    # The post-reboot task and the elevated relaunch both need a real file to
+    # run. A piped run (irm ... | iex) has none, so Get-WinFastSelfCopy fetches
+    # one from the canonical URL; a file-based run keeps using its own file.
+    try {
+        $state.ScriptPath = Get-WinFastSelfCopy
+    } catch {
+        Write-WinFastLog -Level 'WARN' -Component 'WinFast' -Message "Could not prepare a local script copy: $($_.Exception.Message)"
+    }
+    $env:WinFastScriptPath = $state.ScriptPath
 
     if ($Resume) {
         # Resumed after the driver reboot: skip straight into the verification.

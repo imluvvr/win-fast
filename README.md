@@ -17,19 +17,43 @@ back to a clean, fast Windows:
   verifies the drivers by itself, then offers the WinUtil app catalog for
   one-click installation.
 
-It runs elevated, looks like Liquid Glass, and ships as one self-contained
-script (`dist/WinFast.ps1`, about 700 KB with the app catalog and icons
-embedded) built from the files in this repository.
+It runs elevated, looks like Liquid Glass, and ships as one self-contained,
+committed script — `WinFast.ps1` at the repo root, about 700 KB with the app
+catalog and icons embedded — so it can be run on any Windows machine without
+cloning anything.
 
 ## Quick start
 
-From an elevated PowerShell (or let WinFast elevate itself):
+One line, from any PowerShell (elevated or not — WinFast elevates itself):
 
 ```powershell
-.\dist\WinFast.ps1
+irm https://raw.githubusercontent.com/imluvvr/win-fast/main/WinFast.ps1 | iex
+```
+
+Or download the single file and run it:
+
+```powershell
+iwr https://raw.githubusercontent.com/imluvvr/win-fast/main/WinFast.ps1 -OutFile $env:TEMP\WinFast.ps1
+& $env:TEMP\WinFast.ps1
+```
+
+Or from a cloned repo:
+
+```powershell
+.\WinFast.ps1
 ```
 
 The home screen has the two choices: **Re-install Windows** and **Setup Windows**.
+
+Everything WinFast writes stays under `%ProgramData%\WinFast` (logs, cached ISO
+and installers, state, and the script copy the post-reboot task runs), so none
+of these leaves anything loose in the current folder.
+
+A piped run (`irm ... | iex`) has no file behind it, and both the elevated
+relaunch and the post-reboot resume task need one. In that case WinFast fetches
+the same script once from the URL above into
+`%ProgramData%\WinFast\WinFast.ps1` and launches that. Starting from a file
+skips the fetch.
 
 ### Requirements
 
@@ -83,7 +107,7 @@ possible.
 ## Project layout
 
 ```
-Compile.ps1               builds dist/WinFast.ps1 from the sources
+Compile.ps1               builds WinFast.ps1 from the sources
 assets/WinFast.xaml       the glass interface (WPF)
 config/debloat.json       the one debloat definition (ISO + live)
 config/apps.json          the app catalog (WinUtil list, MIT)
@@ -94,7 +118,7 @@ src/Reinstall/            ISO download + modify, USB, boot, reinstall flow
 src/Setup/                scan, network, browser, drivers, apps, setup flow
 src/Main.ps1              entry point: elevation, init, UI thread / headless
 tests/                    Pester tests (run on any platform with pwsh 7)
-dist/WinFast.ps1          generated — do not edit
+WinFast.ps1               generated (committed) single-file script — do not edit
 ```
 
 ### Build
@@ -142,6 +166,8 @@ documented behaviour and can only be fully exercised on a Windows machine.
 
 What *is* verified by the tests and the headless self-check on any platform:
 
+- that the compiled script runs piped from a string (the `irm | iex` path) and
+  resolves a local copy of itself to relaunch from;
 - the app catalog, debloat config and embedded icon map (242 apps, 44 registry
   values, 19 services, 27 AppX, 11 tasks, 7 actions);
 - the UserChoice hash against the published test vector (`PCCqEmkvW2Y=`);
