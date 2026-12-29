@@ -133,3 +133,45 @@ script itself and prints a JSON summary (exit code 1 on failure).
   technique (`FTA-Manager`) for setting associations past UCPD.
 - **[Display Driver Uninstaller](https://www.wagnardsoft.com/)** by Wagnardsoft
   — used for clean graphics driver installs.
+
+## What was verified, and where
+
+This project was developed on Linux, so the Windows-only surfaces (the WPF
+window, DISM servicing, DiskPart, USMT, the boot entry) are written against the
+documented behaviour and can only be fully exercised on a Windows machine.
+
+What *is* verified by the tests and the headless self-check on any platform:
+
+- the app catalog, debloat config and embedded icon map (242 apps, 44 registry
+  values, 19 services, 27 AppX, 11 tasks, 7 actions);
+- the UserChoice hash against the published test vector (`PCCqEmkvW2Y=`);
+- the generated `autounattend.xml` (valid XML, image index, local account) and
+  that its first-logon PowerShell script parses cleanly;
+- ISO edition and language selection (edition names map to `ei.cfg` ids;
+  cultures map to Microsoft's SKU language names);
+- driver version comparison and GPU/PnP vendor detection;
+- the worker pool: job bodies see WinFast's functions, the shared state and the
+  embedded configs; a throwing job does not stop the others.
+
+The live Microsoft ISO download flow was also exercised from this repository
+against Microsoft's download service (a Windows 11 and a Windows 10 ISO URL
+resolved, and the first 32 KB of the Windows 10 ISO returned the `CD001` ISO
+signature), and the NVIDIA driver lookup was run against NVIDIA's public lookup
+service (a current driver URL resolved for an RTX 4090).
+
+Not exercised here: the WPF window rendering, `Mount-DiskImage` / DISM servicing
+of `install.wim`, DiskPart formatting, the `bcdedit` boot sequence, USO/Windows
+Update driver installation, and the reboot/resume task on real hardware. Treat
+the first Windows run as the real acceptance test.
+
+## Follow-ups
+
+- **Intel graphics driver lookup**: Intel's download pages reject non-browser
+  clients, so the Intel lookup is best-effort; when it finds nothing, the Intel
+  GPU falls back to Windows Update. An offline catalog (like NVIDIA's lookup API)
+  would make it as reliable as the other two vendors.
+- **DDU archive name**: it is pinned to a release URL with the latest-release
+  fallback by reading the GitHub API; a stable redirect would remove the API call.
+- **Restore point**: the brief did not ask for one; the uninstallable changes are
+  registry values and store apps, so a pre-run restore point would be a nice
+  optional toggle.
