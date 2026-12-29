@@ -23,7 +23,10 @@ function New-WinFastSessionState {
         @{ Name = 'WinFast'; Value = $state },
         @{ Name = 'WinFastDebloat'; Value = $state.Debloat },
         @{ Name = 'WinFastConfig'; Value = $state.Config },
-        @{ Name = 'WinFastXaml'; Value = $state.Xaml }
+        @{ Name = 'WinFastXaml'; Value = $state.Xaml },
+        @{ Name = 'WinFastDebloatJson'; Value = $WinFastDebloatJson },
+        @{ Name = 'WinFastAppsJson'; Value = $WinFastAppsJson },
+        @{ Name = 'WinFastIconJson'; Value = $WinFastIconJson }
     )
     foreach ($variable in $variables) {
         $iss.Variables.Add(

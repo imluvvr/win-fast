@@ -44,27 +44,34 @@ function Get-WinFastFilteredApps {
     return @($apps | Sort-Object Name)
 }
 
-function Get-WinFastAppIconPath {
+function Get-WinFastAppIconBytes {
     <#
     .SYNOPSIS
-        Path of the icon file for an app id, or $null when none is installed.
+        PNG bytes of an app's 48x48 icon, or $null when the catalog has none.
 
     .DESCRIPTION
-        Icons are 48x48 PNGs copied next to the script as icons\<id>.png by
-        Compile.ps1. They are looked for beside the script first, then in the
-        data folder (where an installer would put them), so the script works
-        from a USB stick as well as from Program Files.
+        Icons ship inside the compiled script as a base64 map, so there are no
+        side files to lose when the script is copied to a USB stick. The map is
+        parsed once and cached in the shared state.
     #>
     param([Parameter(Mandatory)][string]$AppId)
-    $file = "$($AppId.ToLowerInvariant()).png"
-    $candidates = @()
-    $scriptPath = if ($global:WinFast -and $global:WinFast.ScriptPath) { [string]$global:WinFast.ScriptPath } else { $PSCommandPath }
-    if ($scriptPath) { $candidates += (Join-Path (Join-Path (Split-Path -Parent $scriptPath) 'icons') $file) }
-    $candidates += (Join-Path (Join-Path (Get-WinFastDataDir) 'icons') $file)
-    foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    $state = $global:WinFast
+    if ($null -eq $state) { return $null }
+    if ($null -eq $state.IconMap) {
+        $map = @{}
+        try {
+            if ($WinFastIconJson) {
+                $parsed = $WinFastIconJson | ConvertFrom-Json
+                foreach ($property in $parsed.PSObject.Properties) { $map[$property.Name.ToLowerInvariant()] = [string]$property.Value }
+            }
+        } catch {
+            Write-WinFastLog -Level 'WARN' -Component 'Apps' -Message "Icon map could not be read: $($_.Exception.Message)"
+        }
+        $state.IconMap = [hashtable]::Synchronized($map)
     }
-    return $null
+    $key = $AppId.ToLowerInvariant()
+    if (-not $state.IconMap.ContainsKey($key)) { return $null }
+    try { return [Convert]::FromBase64String([string]$state.IconMap[$key]) } catch { return $null }
 }
 
 function Install-WinFastApps {

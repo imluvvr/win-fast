@@ -178,11 +178,23 @@ function Test-WinFastSelfCheck {
     $filtered = Get-WinFastFilteredApps -Category 'Browsers' -Search 'brave'
     $checks += [pscustomobject]@{ Name = 'App filtering'; Ok = ($categories.Count -gt 5 -and @($filtered).Count -ge 1); Detail = "$($categories.Count) categories, 'brave' in Browsers: $(@($filtered).Count)" }
 
-    # Icon files exist for the catalog
-    $iconsDir = Join-Path $PSScriptRoot 'config\icons'
+    # Embedded icon map covers the catalog.
     $iconCount = 0
-    if (Test-Path -LiteralPath $iconsDir) { $iconCount = @(Get-ChildItem -LiteralPath $iconsDir -Filter *.png -ErrorAction SilentlyContinue).Count }
-    $checks += [pscustomobject]@{ Name = 'App icons'; Ok = ($iconCount -eq 0 -or $iconCount -ge 200); Detail = "$iconCount icons next to the script" }
+    $iconOk = $true
+    $iconDetail = ''
+    try {
+        $iconMap = $WinFastIconJson | ConvertFrom-Json
+        $iconCount = @($iconMap.PSObject.Properties).Count
+        $sample = $iconMap.PSObject.Properties | Select-Object -First 1
+        $bytes = [Convert]::FromBase64String([string]$sample.Value)
+        # PNG magic number: 89 50 4E 47
+        $iconOk = ($iconCount -ge 200 -and $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47)
+        $iconDetail = "$iconCount embedded icons"
+    } catch {
+        $iconOk = $false
+        $iconDetail = "icon map unreadable: $($_.Exception.Message)"
+    }
+    $checks += [pscustomobject]@{ Name = 'App icons embedded'; Ok = $iconOk; Detail = $iconDetail }
 
     return [pscustomobject]@{
         Ok     = (@($checks | Where-Object { -not $_.Ok }).Count -eq 0)

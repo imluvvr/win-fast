@@ -17,8 +17,9 @@ back to a clean, fast Windows:
   verifies the drivers by itself, then offers the WinUtil app catalog for
   one-click installation.
 
-It runs elevated, looks like Liquid Glass, and is a single compiled script
-(`dist/WinFast.ps1`) built from the files in this repository.
+It runs elevated, looks like Liquid Glass, and ships as one self-contained
+script (`dist/WinFast.ps1`, about 700 KB with the app catalog and icons
+embedded) built from the files in this repository.
 
 ## Quick start
 
@@ -86,7 +87,7 @@ Compile.ps1               builds dist/WinFast.ps1 from the sources
 assets/WinFast.xaml       the glass interface (WPF)
 config/debloat.json       the one debloat definition (ISO + live)
 config/apps.json          the app catalog (WinUtil list, MIT)
-config/icons/             48x48 app icons, copied beside the script
+config/icons/             48x48 app icons (embedded into the script at compile time)
 src/Core/                 environment, native interop, state, threading, debloat
 src/UI/                   glass backdrop, interface wiring
 src/Reinstall/            ISO download + modify, USB, boot, reinstall flow

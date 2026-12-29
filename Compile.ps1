@@ -115,6 +115,21 @@ $appsText = Assert-SafeHereStringContent (Get-SourceText 'config/apps.json') 'co
 $xamlText = Assert-SafeHereStringContent (Get-SourceText 'assets/WinFast.xaml') 'assets/WinFast.xaml'
 [void]$sb.AppendLine($xamlText.Trim())
 [void]$sb.AppendLine("'@")
+
+# App icons ride inside the script as a base64 map (id -> PNG bytes) so the
+# compiled script is one file with no side files to lose. The 48x48 PNGs keep
+# the whole map around 1.3 MB.
+$iconSource = Join-Path $root 'config/icons'
+$iconMap = [ordered]@{}
+if (Test-Path -LiteralPath $iconSource) {
+    foreach ($icon in (Get-ChildItem -LiteralPath $iconSource -Filter *.png | Sort-Object Name)) {
+        $iconMap[$icon.BaseName.ToLowerInvariant()] = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($icon.FullName))
+    }
+}
+$iconJson = $iconMap | ConvertTo-Json -Compress
+[void]$sb.AppendLine("`$WinFastIconJson = @'")
+[void]$sb.AppendLine($iconJson)
+[void]$sb.AppendLine("'@")
 [void]$sb.AppendLine('#endregion')
 [void]$sb.AppendLine()
 
@@ -139,16 +154,6 @@ if ($errors -and $errors.Count -gt 0) {
 
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 [System.IO.File]::WriteAllText($output, $result, [System.Text.UTF8Encoding]::new($true))
-
-# Icons travel beside the script: the app list reads them from icons\<id>.png.
-$iconSource = Join-Path $root 'config/icons'
-$iconTarget = Join-Path $distDir 'icons'
-if (Test-Path -LiteralPath $iconSource) {
-    [void](New-Item -ItemType Directory -Path $iconTarget -Force)
-    Get-ChildItem -LiteralPath $iconSource -Filter *.png | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $iconTarget $_.Name) -Force
-    }
-}
 $lines = ($result -split "`n").Count
 Write-Host ("Built {0} ({1:0.0} KB, {2} lines)." -f $output, ((Get-Item -LiteralPath $output).Length / 1KB), $lines)
 

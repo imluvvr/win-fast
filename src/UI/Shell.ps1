@@ -360,14 +360,15 @@ function Update-WinFastAppList {
         [System.Windows.Controls.Grid]::SetColumn($check, 0)
         [void]$grid.Children.Add($check)
 
-        # The 48x48 catalog icon, when one shipped beside the script.
-        $iconPath = Get-WinFastAppIconPath -AppId $app.Id
-        if ($iconPath) {
+        # The 48x48 catalog icon, loaded from the bytes embedded in the script.
+        $iconBytes = Get-WinFastAppIconBytes -AppId $app.Id
+        if ($iconBytes) {
             try {
                 $icon = New-Object System.Windows.Controls.Image
+                $stream = New-Object System.IO.MemoryStream(,$iconBytes)
                 $bitmap = New-Object System.Windows.Media.Imaging.BitmapImage
                 $bitmap.BeginInit()
-                $bitmap.UriSource = New-Object System.Uri($iconPath)
+                $bitmap.StreamSource = $stream
                 $bitmap.CacheOption = 'OnLoad'
                 $bitmap.DecodePixelWidth = 36
                 $bitmap.EndInit()

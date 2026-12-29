@@ -58,6 +58,22 @@ Describe 'Embedded data' {
         }
     }
 
+    It 'embeds an icon for every catalog app' {
+        $catalog = Get-WinFastAppCatalog
+        $iconMap = $WinFastIconJson | ConvertFrom-Json
+        $embedded = @($iconMap.PSObject.Properties | ForEach-Object { $_.Name })
+        $missing = @($catalog.PSObject.Properties | Where-Object { $embedded -notcontains $_.Name } | ForEach-Object { $_.Name })
+        $missing.Count | Should -Be 0 -Because "apps without an embedded icon: $($missing -join ', ')"
+    }
+
+    It 'returns PNG bytes for an app icon and $null for an unknown app' {
+        $bytes = Get-WinFastAppIconBytes -AppId 'brave'
+        $bytes | Should -Not -BeNullOrEmpty
+        $bytes[0] | Should -Be 0x89
+        $bytes[1] | Should -Be 0x50
+        Get-WinFastAppIconBytes -AppId 'no-such-app-zzz' | Should -BeNullOrEmpty
+    }
+
     It 'parses the debloat config with generous lists' {
         $debloat = Get-WinFastDebloatConfig
         $debloat.registry.Count | Should -BeGreaterOrEqual 30
@@ -398,6 +414,54 @@ Describe 'Shared state' {
         Test-WinFastResumePending | Should -BeTrue
         Clear-WinFastState
         Test-WinFastResumePending | Should -BeFalse
+    }
+}
+
+Describe 'Worker runspaces' {
+    BeforeAll {
+        $global:WinFast = Initialize-WinFast
+        Initialize-WinFastPool | Out-Null
+    }
+
+    AfterAll { Close-WinFastPool }
+
+    It 'run a job body with the WinFast functions and the shared state available' {
+        $worker = Start-WinFastWorker -ScriptBlock {
+            param($JobName)
+            $config = Get-WinFastDebloatConfig
+            "services=$($config.services.Count);state=$($global:WinFast -ne $null)"
+        } -Parameters @{ JobName = 'worker-test' }
+        (Complete-WinFastWorker -Worker $worker) | Should -Be 'services=19;state=True'
+    }
+
+    It 'exposes the embedded JSON to workers too' {
+        $worker = Start-WinFastWorker -ScriptBlock {
+            param($JobName)
+            $hasIcon = $null -ne $WinFastIconJson
+            $hasApps = $null -ne $WinFastAppsJson
+            "icon=$hasIcon;apps=$hasApps"
+        } -Parameters @{ JobName = 'json-test' }
+        (Complete-WinFastWorker -Worker $worker) | Should -Be 'icon=True;apps=True'
+    }
+
+    It 'returns icon bytes inside a worker' {
+        $worker = Start-WinFastWorker -ScriptBlock {
+            param($JobName)
+            $bytes = Get-WinFastAppIconBytes -AppId 'brave'
+            if ($bytes) { $bytes.Length } else { 0 }
+        } -Parameters @{ JobName = 'icon-worker' }
+        (Complete-WinFastWorker -Worker $worker) | Should -BeGreaterThan 100
+    }
+
+    It 'reports a throwing job as a failure without stopping the others' {
+        $jobs = @(
+            @{ Name = 'one'; Parameters = @{}; ScriptBlock = { param($JobName) [pscustomobject]@{ Applied = 1; Failed = 0; Summary = 'ok' } } }
+            @{ Name = 'two'; Parameters = @{}; ScriptBlock = { param($JobName) throw 'boom' } }
+        )
+        $results = Invoke-WinFastParallel -Jobs $jobs
+        ($results | Where-Object { $_.Name -eq 'one' }).Ok | Should -BeTrue
+        ($results | Where-Object { $_.Name -eq 'two' }).Ok | Should -BeFalse
+        ($results | Where-Object { $_.Name -eq 'two' }).Error | Should -Match 'boom'
     }
 }
 
