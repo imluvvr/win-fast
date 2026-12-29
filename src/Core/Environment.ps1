@@ -74,6 +74,23 @@ function Get-WinFastSelfCopy {
         # have a real file to run.
         Write-WinFastLog -Component 'WinFast' -Message "Fetching a local copy of WinFast from $WinFastSourceUrl"
         [void](Save-WinFastDownload -Url $WinFastSourceUrl -Destination $copy)
+    } else {
+        # A cached copy from an earlier run is only kept when it is this build:
+        # otherwise a fresh one-liner would relaunch (and schedule) an older
+        # script than the one the user just fetched.
+        $cachedVersion = ''
+        try {
+            # Get-Content (not File.ReadLines): ReadLines is lazy and Select-Object
+            # -First leaves the handle open, so a later Move-Item over this
+            # path fails with 'file is being used by another process'.
+            $head = @(Get-Content -LiteralPath $copy -TotalCount 60 -ErrorAction Stop)
+            $line = $head | Where-Object { $_ -match '^\$WinFastVersion\s*=' } | Select-Object -First 1
+            if ($line) { $cachedVersion = ($line -replace '^.*=\s*''([^'']*)''.*$', '$1') }
+        } catch { }
+        if ($cachedVersion -ne [string]$WinFastVersion) {
+            Write-WinFastLog -Component 'WinFast' -Message ("Cached copy is {0}, this is {1}: fetching the current script." -f $(if ($cachedVersion) { $cachedVersion } else { 'an older build' }), $WinFastVersion)
+            [void](Save-WinFastDownload -Url $WinFastSourceUrl -Destination $copy)
+        }
     }
     if ($state) { $state.ScriptPath = $copy }
     return $copy

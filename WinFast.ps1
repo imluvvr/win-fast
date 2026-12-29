@@ -2997,6 +2997,23 @@ function Get-WinFastSelfCopy {
         # have a real file to run.
         Write-WinFastLog -Component 'WinFast' -Message "Fetching a local copy of WinFast from $WinFastSourceUrl"
         [void](Save-WinFastDownload -Url $WinFastSourceUrl -Destination $copy)
+    } else {
+        # A cached copy from an earlier run is only kept when it is this build:
+        # otherwise a fresh one-liner would relaunch (and schedule) an older
+        # script than the one the user just fetched.
+        $cachedVersion = ''
+        try {
+            # Get-Content (not File.ReadLines): ReadLines is lazy and Select-Object
+            # -First leaves the handle open, so a later Move-Item over this
+            # path fails with 'file is being used by another process'.
+            $head = @(Get-Content -LiteralPath $copy -TotalCount 60 -ErrorAction Stop)
+            $line = $head | Where-Object { $_ -match '^\$WinFastVersion\s*=' } | Select-Object -First 1
+            if ($line) { $cachedVersion = ($line -replace '^.*=\s*''([^'']*)''.*$', '$1') }
+        } catch { }
+        if ($cachedVersion -ne [string]$WinFastVersion) {
+            Write-WinFastLog -Component 'WinFast' -Message ("Cached copy is {0}, this is {1}: fetching the current script." -f $(if ($cachedVersion) { $cachedVersion } else { 'an older build' }), $WinFastVersion)
+            [void](Save-WinFastDownload -Url $WinFastSourceUrl -Destination $copy)
+        }
     }
     if ($state) { $state.ScriptPath = $copy }
     return $copy
@@ -3712,6 +3729,25 @@ function Save-WinFastDownload {
         $attempt++
         try {
             $existing = if (Test-Path -LiteralPath $partial) { (Get-Item -LiteralPath $partial).Length } else { 0 }
+            # A partial file that is already the whole file (or larger) cannot be
+            # resumed: "Range: bytes=<size>-" answers 416 Range Not Satisfiable, which
+            # would fail the download on every attempt. Start it again instead.
+            if ($existing -gt 0) {
+                try {
+                    $head = [System.Net.HttpWebRequest]::Create($Url)
+                    $head.Method = 'HEAD'
+                    $head.UserAgent = 'WinFast'
+                    $head.Timeout = $TimeoutSeconds * 1000
+                    $head.AllowAutoRedirect = $true
+                    $headResponse = $head.GetResponse()
+                    $remoteLength = $headResponse.ContentLength
+                    $headResponse.Close()
+                    if ($remoteLength -ge 0 -and $existing -ge $remoteLength) {
+                        Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+                        $existing = 0
+                    }
+                } catch { }
+            }
             $request = [System.Net.HttpWebRequest]::Create($Url)
             $request.UserAgent = 'WinFast'
             $request.Timeout = $TimeoutSeconds * 1000
@@ -3754,6 +3790,11 @@ function Save-WinFastDownload {
             return $Destination
         } catch {
             $message = $_.Exception.Message
+            # 416 means the partial file no longer matches the remote: drop it and
+            # try again rather than failing the whole download.
+            if ($message -match '416|Range Not Satisfiable') {
+                Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+            }
             if ($attempt -ge 3) { throw "Download failed after $attempt attempts: $message" }
             Write-WinFastLog -Level 'WARN' -Component 'Download' -Message "Attempt $attempt failed ($message); retrying $Url"
             Start-Sleep -Seconds 3

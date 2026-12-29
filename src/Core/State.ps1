@@ -133,6 +133,25 @@ function Save-WinFastDownload {
         $attempt++
         try {
             $existing = if (Test-Path -LiteralPath $partial) { (Get-Item -LiteralPath $partial).Length } else { 0 }
+            # A partial file that is already the whole file (or larger) cannot be
+            # resumed: "Range: bytes=<size>-" answers 416 Range Not Satisfiable, which
+            # would fail the download on every attempt. Start it again instead.
+            if ($existing -gt 0) {
+                try {
+                    $head = [System.Net.HttpWebRequest]::Create($Url)
+                    $head.Method = 'HEAD'
+                    $head.UserAgent = 'WinFast'
+                    $head.Timeout = $TimeoutSeconds * 1000
+                    $head.AllowAutoRedirect = $true
+                    $headResponse = $head.GetResponse()
+                    $remoteLength = $headResponse.ContentLength
+                    $headResponse.Close()
+                    if ($remoteLength -ge 0 -and $existing -ge $remoteLength) {
+                        Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+                        $existing = 0
+                    }
+                } catch { }
+            }
             $request = [System.Net.HttpWebRequest]::Create($Url)
             $request.UserAgent = 'WinFast'
             $request.Timeout = $TimeoutSeconds * 1000
@@ -175,6 +194,11 @@ function Save-WinFastDownload {
             return $Destination
         } catch {
             $message = $_.Exception.Message
+            # 416 means the partial file no longer matches the remote: drop it and
+            # try again rather than failing the whole download.
+            if ($message -match '416|Range Not Satisfiable') {
+                Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+            }
             if ($attempt -ge 3) { throw "Download failed after $attempt attempts: $message" }
             Write-WinFastLog -Level 'WARN' -Component 'Download' -Message "Attempt $attempt failed ($message); retrying $Url"
             Start-Sleep -Seconds 3

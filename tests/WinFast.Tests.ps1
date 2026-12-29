@@ -468,6 +468,32 @@ Describe 'Worker runspaces' {
     }
 }
 
+Describe 'Download and self copy' {
+    It 'replaces a cached copy from an older build' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        # A fresh one-liner must not relaunch the previous build's cached copy.
+        $text | Should -Match 'Cached copy is'
+        $text | Should -Match 'WinFastVersion'
+    }
+
+    It 'does not hold the cached file open while reading its version' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        # File.ReadLines is lazy; Select-Object -First left the handle open, so the
+        # Move-Item replacing the copy failed with "file is being used by another
+        # process" (Windows). Get-Content -TotalCount closes it.
+        $text | Should -Not -Match 'File\]::ReadLines'
+        $text | Should -Match 'Get-Content -LiteralPath \$copy -TotalCount'
+    }
+
+    It 'restarts a download whose partial file is already the whole file' {
+        $text = Get-Content -LiteralPath $script:compiled -Raw
+        # "Range: bytes=<size>-" for a complete .partial answers 416 and failed
+        # every retry; the range is now only used when it can be satisfied.
+        $text | Should -Match "416\|Range Not Satisfiable"
+        $text | Should -Match 'Method = ''HEAD'''
+    }
+}
+
 Describe 'From-a-URL launch' {
     BeforeAll {
         $script:originalDataDir = $env:WINFAST_DATA_DIR
