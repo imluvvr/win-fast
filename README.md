@@ -137,7 +137,7 @@ script itself and prints a JSON summary (exit code 1 on failure).
 ## What was verified, and where
 
 This project was developed on Linux, so the Windows-only surfaces (the WPF
-window, DISM servicing, DiskPart, USMT, the boot entry) are written against the
+window, DISM servicing, DiskPart, the boot entry) are written against the
 documented behaviour and can only be fully exercised on a Windows machine.
 
 What *is* verified by the tests and the headless self-check on any platform:
